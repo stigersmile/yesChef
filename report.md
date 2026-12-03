@@ -209,3 +209,54 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
   - 後端呼叫 `Bark` (iOS) 或 `ntfy.sh` (iOS/Android) 發送帶 `https://youtu.be/<ID>?t=150` 或 `youtube://watch?v=<ID>&t=150` 的推播；點擊通知即喚起原生 YouTube App 跳至該秒數（Android 搭配 MacroDroid 甚至可免點擊自動前景跳轉）。
 - **方案 C（硬體輔助）：M5Stack CoreS3 螢幕動態顯示帶秒數 QR Code**
   - 將 `https://youtu.be/<ID>?t=150` 推播給 CoreS3 渲染 QR Code，手機掃碼直達。
+
+
+---
+
+# 執行報告 (Report) - 本地 Git 版本控制、手機語音同步播放器 (`/player`) 實作與 ngrok 全服務啟動 (2026-12-03)
+
+## 1. 本地 Git 儲存庫建立與提交紀錄
+- 建立 `.gitignore`（排除 `.env` API 金鑰與 Token、`.venv/`、`__pycache__/`、`active_recipe.json` 等執行期狀態檔），確保機密資訊不外洩。
+- 初始化本地 Git 儲存庫（分支 `main`）並建立清晰的版本紀錄：
+  1. `ba28f20`：`chore: initial commit of YesChef MCP and M5Stack bridge codebase`（完整保存原始基準版本）
+  2. `d7c0672`：`feat: add mobile WebSocket video player and voice timestamp seek MCP tools`（新增手機同步播放器與語音跳段功能）
+
+## 2. 新增「小智語音驅動手機影片跳至時間軸片段」功能
+- **`recipe_state.py`**：新增遞增序號 `player_command` (`seq`, `action`, `seconds`, `delta`, `label`) 與 `record_player_command()`，兼顧跨程序狀態同步與斷線補發。
+- **`share_bridge_server.py`**：
+  - 新增 `GET /player` 手機專用暗色系廚房同步播放器（內嵌官方 YouTube IFrame Player API、可點擊互動式時間軸逐字稿、一鍵跳轉原生 YouTube App `?t=秒數` 按鈕）。
+  - 新增 `WS /api/phone/ws`、`GET /api/phone/state` 與 `POST /api/phone/control`，實現 `<50ms` WebSocket 即時跳段推播與 3 秒輪詢雙保險。
+- **`youtube_server.py`**：
+  - 新增 `@mcp.tool() seek_recipe_video(timestamp_or_query, label)`：支援直接傳入秒數 (`150`)、時間格式 (`02:30`)、中文口語 (`2分30秒`)，或**直接傳入步驟/章節關鍵字**（如 `慢燉`、`e-ink`、`電子墨水`，同時檢索逐字稿與影片資訊欄章節時間軸）。
+  - 新增 `@mcp.tool() control_recipe_video_playback(command, seconds_offset)`：支援 `pause`、`play`、`rewind`（倒退 N 秒）、`forward`（快轉 N 秒）。
+- **`test_server.py`**：新增時間軸解析、`/player` 頁面、`/api/phone/ws` WebSocket 推播與 `seek_recipe_video` 整合測試，共 **8 項測試全數通過 (`OK`)**。
+
+## 3. 常駐服務與最新 `ngrok` 公開連線網址
+三大服務皆已在背景成功啟動並連線：
+1. **`share_bridge_server.py`**：監聽 `http://0.0.0.0:8000` (PID `4995`)
+2. **`mcp_pipe.py`**：已成功連上小智 AI 雲端 MCP 接入點並啟動本地 `youtube_server.py` (PID `5533`)，小智現可使用全部 **7 個 MCP Tools**
+3. **`ngrok http 8000`**：公開 HTTPS 通道已建立：
+   - **📱 手機語音同步播放器（做菜時打開此頁）**：`https://bba5-219-91-53-106.ngrok-free.app/player`
+   - **⚙️ Web 測試控制台**：`https://bba5-219-91-53-106.ngrok-free.app/`
+   - **📤 手機分享捷徑 POST 端點 (`HTTP Shortcuts` / `iOS 捷徑`)**：`https://bba5-219-91-53-106.ngrok-free.app/api/share`
+
+
+---
+
+# 執行報告 (Report) - Git 版本紀錄查詢 (2026-12-03)
+
+## 1. 目前分支與標籤狀態
+- **分支 (Branches)**：目前僅有 `main` 分支（`HEAD -> main`）。
+- **標籤 (Tags)**：無（尚未建立任何 Git Tag）。
+
+## 2. Commit 歷史紀錄（由新到舊，共 2 筆）
+1. **`d7c0672`** (`HEAD -> main`)
+   - **日期**：`2026-12-03 10:35:40 +0800`
+   - **作者**：`PETER <stigersmile@gmail.com>`
+   - **訊息**：`feat: add mobile WebSocket video player and voice timestamp seek MCP tools`
+   - **變更範圍**：修改 4 個檔案（`recipe_state.py`、`share_bridge_server.py`、`test_server.py`、`youtube_server.py`），共 `+885 / -8` 行。
+2. **`ba28f20`**
+   - **日期**：`2026-12-03 10:31:46 +0800`
+   - **作者**：`PETER <stigersmile@gmail.com>`
+   - **訊息**：`chore: initial commit of YesChef MCP and M5Stack bridge codebase`
+   - **變更範圍**：新增 14 個檔案（初始專案架構），共 `+2284` 行。

@@ -72,3 +72,21 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 分析 iOS / Android 手機端控制 YouTube 影片跳轉時間軸 (`seekTo`) 的技術限制與三種可行架構
 - [x] 結合現有 YesChef 跨程序架構（`youtube_server.py` ⇄ `share_bridge_server.py` WebSocket）規劃實作藍圖並寫入 `report.md`
+
+
+# Todo List - 查詢 Git 版本紀錄 (2026-12-03)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 查詢專案 Git commit 歷史、分支、標籤與工作區狀態
+- [x] 將查詢結果寫入 `report.md` 並回覆使用者
+
+
+
+# Todo List - 本地 Git 保存專案、實作手機 Web 同步播放器 (`/player`) 並啟動 ngrok 與全套服務 (2026-12-03)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 建立 `.gitignore` 並使用本地 Git 儲存庫 (`git init` + `main` 分支) 保存專案基準版本與新功能提交
+- [x] 擴充 `recipe_state.py` 與 `share_bridge_server.py`：新增 `/player` 手機伴侶播放器（內嵌 YouTube IFrame API）、`/api/phone/ws` WebSocket 推播與 `/api/phone/control` 控制端點
+- [x] 擴充 `youtube_server.py`：新增 `seek_recipe_video` 與 `control_recipe_video_playback` MCP Tools（支援跳轉指定秒數/`MM:SS`、章節/逐字稿關鍵字、暫停、播放、倒退/快轉）並更新 `yeschef_cooking_assistant_prompt`
+- [x] 補充單元測試（`test_server.py`）驗證時間軸解析與手機跳轉推播（8/8 全數通過）
+- [x] 啟動 `share_bridge_server.py`、`ngrok http 8000` 與 `mcp_pipe.py`，取得最新公開 HTTPS 網址並寫入 `report.md`
