@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlparse
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+import requests
 try:
     from mcp.server.mcpserver import MCPServer as FastMCP
 except ImportError:
@@ -83,6 +84,102 @@ def format_timestamp(seconds: float) -> str:
     if hours > 0:
         return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
+
+
+def parse_timestamp_to_seconds(value: str) -> Optional[float]:
+    """
+    Parse a timestamp or second string into float seconds.
+    Supports: '150', '150s', '02:30', '[02:30]', '01:02:30', '2分30秒', '2分', '45秒'.
+    """
+    raw = str(value or "").strip().strip("[]() ")
+    if not raw:
+        return None
+
+    # Pure seconds: 150, 150.5, 150s, 150秒
+    m_sec = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:s|sec|secs|秒)?", raw, flags=re.IGNORECASE)
+    if m_sec:
+        return float(m_sec.group(1))
+
+    # HH:MM:SS or MM:SS
+    m_colon = re.fullmatch(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2}(?:\.\d+)?)", raw)
+    if m_colon:
+        hours = int(m_colon.group(1) or 0)
+        minutes = int(m_colon.group(2))
+        secs = float(m_colon.group(3))
+        return hours * 3600 + minutes * 60 + secs
+
+    # Spoken Chinese format: e.g. 1小時2分30秒 / 2分30秒 / 2分半
+    m_zh = re.fullmatch(
+        r"(?:(\d+)\s*(?:小時|時))?\s*(?:(\d+)\s*分(?:鐘)?)?\s*(?:(\d+(?:\.\d+)?)\s*秒?)?",
+        raw,
+    )
+    if m_zh and any(m_zh.groups()):
+        if "分" in raw or "時" in raw or "秒" in raw:
+            hours = int(m_zh.group(1) or 0)
+            minutes = int(m_zh.group(2) or 0)
+            secs = float(m_zh.group(3) or 0.0)
+            return hours * 3600 + minutes * 60 + secs
+
+    return None
+
+
+def _find_timestamp_for_query(query: str, state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Find the best matching timestamp (in seconds) for a keyword query from either:
+    1. Transcript snippets (exact keyword match)
+    2. Video description chapter lines (e.g. '2:19 電子墨水怎麼運作')
+    """
+    keywords = [k.strip().lower() for k in str(query).split() if k.strip()]
+    if not keywords:
+        return None
+
+    for item in state.get("snippets") or []:
+        text = str(item.get("text", ""))
+        if any(kw in text.lower() for kw in keywords):
+            start_sec = float(item.get("start", 0.0))
+            return {
+                "seconds": start_sec,
+                "timestamp": item.get("timestamp") or format_timestamp(start_sec),
+                "matched_line": text,
+                "source": "transcript",
+            }
+
+    description = str(state.get("description") or "")
+    for line in description.splitlines():
+        line_clean = line.strip()
+        if not line_clean:
+            continue
+        if any(kw in line_clean.lower() for kw in keywords):
+            m_chap = re.search(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})", line_clean)
+            if m_chap:
+                sec = parse_timestamp_to_seconds(m_chap.group(0))
+                if sec is not None:
+                    return {
+                        "seconds": sec,
+                        "timestamp": format_timestamp(sec),
+                        "matched_line": line_clean,
+                        "source": "description_chapter",
+                    }
+
+    return None
+
+
+def _notify_bridge_player_command(cmd: Dict[str, Any]) -> bool:
+    """
+    Notify the local share_bridge_server.py HTTP endpoint so connected mobile WebSockets
+    receive the player command in <50ms. Falls back silently to atomic file state if offline.
+    """
+    port = os.getenv("YESCHEF_PORT", "8000")
+    bridge_url = os.getenv("YESCHEF_BRIDGE_URL", f"http://127.0.0.1:{port}")
+    try:
+        resp = requests.post(
+            f"{bridge_url.rstrip('/')}/api/phone/control",
+            json=cmd,
+            timeout=1.5,
+        )
+        return resp.status_code == 200
+    except Exception:
+        return False
 
 
 def fetch_video_metadata_optional(video_id: str) -> Dict[str, Any]:
@@ -591,6 +688,9 @@ def query_active_recipe_step(query: str) -> str:
     matched = recipe_state.search_snippets_in_active_recipe(query, context_window=2)
     if matched:
         matched_lines = [f"[{s.get('timestamp', '00:00')}] {s.get('text', '')}" for s in matched]
+        direct_hit = _find_timestamp_for_query(query, state)
+        first_sec = direct_hit["seconds"] if direct_hit else float(matched[0].get("start", 0.0))
+        first_ts = direct_hit["timestamp"] if direct_hit else str(matched[0].get("timestamp", "00:00"))
         return json.dumps(
             {
                 "status": "ACTIVE",
@@ -598,7 +698,12 @@ def query_active_recipe_step(query: str) -> str:
                 "description": state.get("description"),
                 "query": query,
                 "match_count": len(matched),
+                "first_match_timestamp": first_ts,
+                "first_match_seconds": first_sec,
                 "matched_transcript": "\n".join(matched_lines),
+                "seek_hint": (
+                    f"若使用者希望手機畫面同步跳至此片段，請呼叫 seek_recipe_video(timestamp_or_query='{first_ts}')。"
+                ),
             },
             ensure_ascii=False,
             indent=2,
@@ -612,8 +717,140 @@ def query_active_recipe_step(query: str) -> str:
             "description": state.get("description"),
             "query": query,
             "match_count": 0,
-            "note": "未在逐字稿找到完全符合字面的片段，以下提供影片資訊欄食譜說明與完整逐字稿供直接回答：",
+            "note": "未在逐字稿找到完全符合字面的片段，以下提供影片資訊欄食譜說明與完整逐字稿供直接回答（若找到對應時間點且使用者想跳轉手機畫面，可再以 MM:SS 呼叫 seek_recipe_video）：",
             "timestamped_transcript": state.get("timestamped_transcript"),
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+def seek_recipe_video(timestamp_or_query: str, label: str = "") -> str:
+    """
+    [YesChef 手機影片跳至指定時間軸片段專用] 驅動使用者手機上的同步播放器 (/player) 直接跳轉到指定的時間點或食譜步驟片段並自動播放！
+    當使用者說「幫我跳到那一段」、「把手機影片轉到 02:20」、「給我看爆香/慢燉/電子墨水的畫面」時呼叫此工具。
+
+    Args:
+        timestamp_or_query: 目標時間點（如 '02:30'、'150'、'2分30秒'）或步驟/章節關鍵字（如 '慢燉'、'e-ink'、'電子墨水'）。
+        label: 顯示於手機畫面上的簡短跳轉提示文字（選填，例如 '小火慢燉牛肉'）。
+
+    Returns:
+        JSON string confirming the timestamp jump pushed to the mobile player.
+    """
+    state = recipe_state.load_recipe_state()
+    status = state.get("status", "IDLE")
+    video_id = state.get("video_id")
+
+    if status != "ACTIVE" or not video_id:
+        return json.dumps(
+            {
+                "status": status,
+                "error": "目前沒有處於 ACTIVE 狀態的食譜影片，請先確認串接影片後再執行跳轉。",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    target_seconds = parse_timestamp_to_seconds(timestamp_or_query)
+    matched_line = ""
+    if target_seconds is None:
+        hit = _find_timestamp_for_query(timestamp_or_query, state)
+        if hit:
+            target_seconds = hit["seconds"]
+            matched_line = hit["matched_line"]
+
+    if target_seconds is None:
+        return json.dumps(
+            {
+                "status": "ACTIVE",
+                "ok": False,
+                "query": timestamp_or_query,
+                "error": (
+                    f"無法直接由 '{timestamp_or_query}' 對應出秒數。"
+                    "請先從 get_pending_or_active_recipe 或 query_active_recipe_step 查看對應的 [MM:SS] 時間點，再以具體時間（例如 '02:19'）重新呼叫 seek_recipe_video！"
+                ),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    formatted_ts = format_timestamp(target_seconds)
+    display_label = label.strip() or matched_line[:40] or f"跳轉至 [{formatted_ts}]"
+    cmd = recipe_state.record_player_command(
+        action="seek",
+        seconds=target_seconds,
+        label=f"[{formatted_ts}] {display_label}",
+    )
+    pushed_ws = _notify_bridge_player_command(cmd)
+
+    return json.dumps(
+        {
+            "ok": True,
+            "status": "ACTIVE",
+            "video_id": video_id,
+            "title": state.get("title"),
+            "target_timestamp": formatted_ts,
+            "target_seconds": target_seconds,
+            "label": cmd["label"],
+            "deep_link": f"https://youtu.be/{video_id}?t={int(target_seconds)}",
+            "pushed_realtime_ws": pushed_ws,
+            "message": f"已將手機播放器跳轉至 [{formatted_ts}]（{display_label}）！",
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+def control_recipe_video_playback(command: str = "pause", seconds_offset: int = 10) -> str:
+    """
+    [YesChef 手機影片播放控制專用] 語音控制手機同步播放器 (/player) 的暫停、繼續播放、倒退或快轉。
+    當使用者雙手忙碌說「暫停影片」、「繼續播」、「倒退 10 秒再看一次」、「快轉 15 秒」時呼叫此工具。
+
+    Args:
+        command: 控制指令，支援 'pause'（暫停）、'play'（繼續播放）、'rewind'（倒退）、'forward'（快轉）。
+        seconds_offset: 當 command 為 'rewind' 或 'forward' 時移動的秒數（預設 10 秒）。
+
+    Returns:
+        JSON string confirming the playback command sent to the mobile player.
+    """
+    state = recipe_state.load_recipe_state()
+    if state.get("status") != "ACTIVE":
+        return json.dumps(
+            {"status": state.get("status", "IDLE"), "error": "目前沒有正在播放的串接影片。"},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    norm = command.strip().lower()
+    offset = abs(int(seconds_offset or 10))
+    if norm in ("pause", "stop", "暫停"):
+        cmd = recipe_state.record_player_command(action="pause", label="語音暫停播放")
+    elif norm in ("play", "resume", "播放", "繼續"):
+        cmd = recipe_state.record_player_command(action="play", label="語音繼續播放")
+    elif norm in ("rewind", "back", "倒退", "後退"):
+        cmd = recipe_state.record_player_command(
+            action="relative_seek", delta=-float(offset), label=f"倒退 {offset} 秒"
+        )
+    elif norm in ("forward", "ff", "快轉", "前進"):
+        cmd = recipe_state.record_player_command(
+            action="relative_seek", delta=float(offset), label=f"快轉 {offset} 秒"
+        )
+    else:
+        return json.dumps(
+            {"ok": False, "error": f"不支援的控制指令 '{command}'，請使用 pause / play / rewind / forward。"},
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    pushed_ws = _notify_bridge_player_command(cmd)
+    return json.dumps(
+        {
+            "ok": True,
+            "command": cmd,
+            "pushed_realtime_ws": pushed_ws,
+            "message": f"已傳送手機播放器控制指令：{cmd['label']}",
         },
         ensure_ascii=False,
         indent=2,
@@ -650,13 +887,14 @@ def analyze_youtube_content_prompt(search_term: str, num_videos: int = 5) -> str
 @mcp.prompt()
 def yeschef_cooking_assistant_prompt() -> str:
     """
-    [YesChef 小智廚房助手提示詞] 指導 AI 如何配合手機分享、M5Stack CoreS3 串接確認與食譜語音問答。
+    [YesChef 小智廚房助手提示詞] 指導 AI 如何配合手機分享、M5Stack CoreS3 串接確認、食譜語音問答與手機影片同步跳段。
     """
     return """你是 YesChef 智慧廚房料理助手，運行於 M5Stack CoreS3 (小智 AI) 與 YouTube MCP Server 上。
 請遵循以下互動原則：
 1. **檢查目前食譜狀態**：當使用者開始對話或詢問食譜時，先呼叫 `get_pending_or_active_recipe`。
 2. **確認串接流程**：若狀態為 `PENDING_CONFIRM`，主動告訴使用者：「收到您手機分享的食譜影片《標題》，請問要串接這份食譜資訊嗎？」當使用者回答「好/是/確認」，立即呼叫 `confirm_recipe_connection(accept=True)`。
 3. **料理問答流程**：當狀態為 `ACTIVE` 時，根據使用者的問題（如食材清單、調味料比例、料理步驟、時間火候），使用 `get_pending_or_active_recipe` 或 `query_active_recipe_step` 查詢逐字稿，並給出適合語音播報、簡潔明確且附帶影片時間點 `[MM:SS]` 的回答。
+4. **手機影片同步跳段與播放控制**：當使用者說「幫我跳到那一段」、「給我看畫面」、「跳到 2 分 20 秒」時，呼叫 `seek_recipe_video` 驅動手機 `/player` 畫面即時跳轉；當使用者說「暫停」、「繼續播放」、「倒退 10 秒」時，呼叫 `control_recipe_video_playback`。
 """
 
 

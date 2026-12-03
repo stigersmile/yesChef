@@ -49,6 +49,13 @@ class TestYouTubeMCPServer(unittest.TestCase):
         self.assertEqual(youtube_server.format_timestamp(65), "01:05")
         self.assertEqual(youtube_server.format_timestamp(3661), "01:01:01")
 
+    def test_parse_timestamp_to_seconds(self):
+        self.assertEqual(youtube_server.parse_timestamp_to_seconds("150"), 150.0)
+        self.assertEqual(youtube_server.parse_timestamp_to_seconds("02:30"), 150.0)
+        self.assertEqual(youtube_server.parse_timestamp_to_seconds("[01:02:03]"), 3723.0)
+        self.assertEqual(youtube_server.parse_timestamp_to_seconds("2分30秒"), 150.0)
+        self.assertIsNone(youtube_server.parse_timestamp_to_seconds("慢燉牛肉"))
+
     def test_analyze_youtube_content_prompt(self):
         prompt = youtube_server.analyze_youtube_content_prompt("MCP Server", 3)
         self.assertIn("MCP Server", prompt)
@@ -180,6 +187,32 @@ class TestYouTubeMCPServer(unittest.TestCase):
         self.assertEqual(step_info["status"], "ACTIVE")
         self.assertGreaterEqual(step_info["match_count"], 1)
         self.assertIn("[02:00] 加入醬油 80ml 小火慢燉 90 分鐘", step_info["matched_transcript"])
+        self.assertEqual(step_info["first_match_seconds"], 120.0)
+
+        # Step 4: Verify mobile /player page, WebSocket sync, and seek_recipe_video MCP tool
+        resp_player = client.get("/player")
+        self.assertEqual(resp_player.status_code, 200)
+        self.assertIn("youtube.com/iframe_api", resp_player.text)
+
+        with client.websocket_connect("/api/phone/ws") as ws:
+            init_msg = json.loads(ws.receive_text())
+            self.assertEqual(init_msg["event"], "init")
+            self.assertEqual(init_msg["video_id"], "dQw4w9WgXcQ")
+
+            with patch("youtube_server._notify_bridge_player_command", return_value=True):
+                seek_res = json.loads(youtube_server.seek_recipe_video("慢燉"))
+                self.assertTrue(seek_res["ok"])
+                self.assertEqual(seek_res["target_seconds"], 120.0)
+                self.assertEqual(seek_res["target_timestamp"], "02:00")
+
+            ctrl_resp = client.post(
+                "/api/phone/control",
+                json={"action": "seek", "seconds": 120.0, "label": "[02:00] 小火慢燉"},
+            )
+            self.assertEqual(ctrl_resp.status_code, 200)
+            ws_push = json.loads(ws.receive_text())
+            self.assertEqual(ws_push["event"], "player_command")
+            self.assertEqual(ws_push["command"]["seconds"], 120.0)
 
     def test_mcp_registration(self):
         import asyncio
@@ -192,6 +225,8 @@ class TestYouTubeMCPServer(unittest.TestCase):
             self.assertIn("get_pending_or_active_recipe", tool_names)
             self.assertIn("confirm_recipe_connection", tool_names)
             self.assertIn("query_active_recipe_step", tool_names)
+            self.assertIn("seek_recipe_video", tool_names)
+            self.assertIn("control_recipe_video_playback", tool_names)
 
             prompts = await youtube_server.mcp.list_prompts()
             prompt_names = [p.name for p in prompts]

@@ -18,6 +18,9 @@ import youtube_server
 # Active M5Stack CoreS3 WebSocket clients for instant push notifications
 connected_m5_clients: Set[WebSocket] = set()
 
+# Active Mobile Companion Player (/player) WebSocket clients for instant video seek/control
+connected_phone_clients: Set[WebSocket] = set()
+
 
 def _fetch_oembed_title(video_id: str) -> Dict[str, str]:
     """
@@ -62,6 +65,37 @@ async def broadcast_to_m5(event_type: str, state: Dict[str, Any]) -> None:
         except Exception:
             stale_clients.add(ws)
     connected_m5_clients.difference_update(stale_clients)
+
+
+async def broadcast_to_phones(payload_dict: Dict[str, Any]) -> None:
+    """Push real-time video seek / playback / recipe load events to mobile /player clients."""
+    if not connected_phone_clients:
+        return
+    payload = json.dumps(payload_dict, ensure_ascii=False)
+    stale_clients = set()
+    for ws in list(connected_phone_clients):
+        try:
+            await ws.send_text(payload)
+        except Exception:
+            stale_clients.add(ws)
+    connected_phone_clients.difference_update(stale_clients)
+
+
+def _build_phone_state_payload(state: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "status": state.get("status"),
+        "video_id": state.get("video_id"),
+        "url": state.get("url"),
+        "title": state.get("title"),
+        "channel": state.get("channel"),
+        "estimated_duration": state.get("estimated_duration"),
+        "snippet_count": state.get("snippet_count"),
+        "snippets": state.get("snippets") or [],
+        "description": state.get("description") or "",
+        "prompt_message": state.get("prompt_message"),
+        "player_command": state.get("player_command") or {"seq": 0, "action": "none"},
+        "updated_at": state.get("updated_at"),
+    }
 
 
 async def _parse_incoming_share_request(request: Request) -> Dict[str, str]:
@@ -144,8 +178,14 @@ async def handle_share_recipe(request: Request) -> JSONResponse:
         description=meta.get("description", ""),
     )
 
-    # Step 2: Immediately notify M5Stack CoreS3 over WebSocket (and update polling endpoint)
+    # Step 2: Immediately notify M5Stack CoreS3 and Phone Companion Player over WebSocket
     await broadcast_to_m5("ask_confirm", state)
+    await broadcast_to_phones(
+        {
+            "event": "state_sync",
+            **_build_phone_state_payload(state),
+        }
+    )
 
     return JSONResponse(
         {
@@ -157,6 +197,7 @@ async def handle_share_recipe(request: Request) -> JSONResponse:
             "channel": state["channel"],
             "m5_prompt": state["prompt_message"],
             "connected_m5_devices": len(connected_m5_clients),
+            "connected_phone_players": len(connected_phone_clients),
         }
     )
 
@@ -207,6 +248,12 @@ async def handle_m5_confirm(request: Request) -> JSONResponse:
 
     event_name = "recipe_connected" if current_state.get("status") == "ACTIVE" else "recipe_cancelled"
     await broadcast_to_m5(event_name, current_state)
+    await broadcast_to_phones(
+        {
+            "event": "state_sync",
+            **_build_phone_state_payload(current_state),
+        }
+    )
 
     status_code = 200 if "error" not in res_data else 400
     return JSONResponse(res_data, status_code=status_code)
@@ -252,12 +299,497 @@ async def handle_m5_websocket(websocket: WebSocket) -> None:
                         else "recipe_cancelled"
                     )
                     await broadcast_to_m5(event_name, updated)
+                    await broadcast_to_phones(
+                        {
+                            "event": "state_sync",
+                            **_build_phone_state_payload(updated),
+                        }
+                    )
             except Exception:
                 pass
     except WebSocketDisconnect:
         pass
     finally:
         connected_m5_clients.discard(websocket)
+
+
+async def handle_phone_state(request: Request) -> JSONResponse:
+    """Return full active recipe state + latest player_command seq for mobile /player sync."""
+    state = recipe_state.load_recipe_state()
+    return JSONResponse(_build_phone_state_payload(state))
+
+
+async def handle_phone_control(request: Request) -> JSONResponse:
+    """
+    Receive a video control command (seek / pause / play / relative_seek / load) from
+    youtube_server.py (MCP subprocess) or web dashboard, and broadcast it immediately
+    over WebSocket to all connected mobile /player browsers.
+    """
+    try:
+        body = json.loads((await request.body()).decode("utf-8", errors="ignore") or "{}")
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    action = str(body.get("action", "seek")).strip().lower()
+    seconds = float(body.get("seconds", 0.0) or 0.0)
+    delta = float(body.get("delta", 0.0) or 0.0)
+    label = str(body.get("label", "")).strip()
+
+    # Avoid double-recording if youtube_server.py already persisted the command with 'seq'
+    if "seq" in body and body.get("seq"):
+        cmd = {
+            "seq": int(body["seq"]),
+            "action": action,
+            "seconds": seconds,
+            "delta": delta,
+            "label": label,
+            "video_id": body.get("video_id") or recipe_state.load_recipe_state().get("video_id"),
+            "issued_at": body.get("issued_at"),
+        }
+    else:
+        cmd = recipe_state.record_player_command(
+            action=action,
+            seconds=seconds,
+            delta=delta,
+            label=label,
+        )
+
+    await broadcast_to_phones(
+        {
+            "event": "player_command",
+            "command": cmd,
+        }
+    )
+
+    return JSONResponse(
+        {
+            "ok": True,
+            "command": cmd,
+            "connected_phone_players": len(connected_phone_clients),
+        }
+    )
+
+
+async def handle_phone_websocket(websocket: WebSocket) -> None:
+    """
+    Real-time WebSocket endpoint (/api/phone/ws) for the Mobile Companion Player (/player).
+    Pushes initial recipe state on connect and immediately relays 'player_command' events.
+    """
+    await websocket.accept()
+    connected_phone_clients.add(websocket)
+    try:
+        initial_state = recipe_state.load_recipe_state()
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "event": "init",
+                    **_build_phone_state_payload(initial_state),
+                },
+                ensure_ascii=False,
+            )
+        )
+        while True:
+            msg_text = await websocket.receive_text()
+            if msg_text.strip() == "ping":
+                await websocket.send_text(json.dumps({"event": "pong"}))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        connected_phone_clients.discard(websocket)
+
+
+async def handle_player_page(request: Request) -> HTMLResponse:
+    """
+    Mobile Companion Video Player (/player):
+    Embeds YouTube IFrame Player API + WebSocket + polling fallback so Xiaozhi voice commands
+    can jump straight to any recipe timestamp hands-free.
+    """
+    html = """<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <title>YesChef 手機同步食譜播放器</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #090d16; color: #f1f5f9;
+      display: flex; flex-direction: column; min-height: 100dvh;
+    }
+    header {
+      padding: 10px 14px; background: #111827; border-bottom: 1px solid #1f2937;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .brand { font-weight: 700; font-size: 0.98rem; display: flex; align-items: center; gap: 6px; }
+    .badge {
+      font-size: 0.75rem; padding: 4px 10px; border-radius: 999px; font-weight: 600;
+      background: #1e293b; color: #94a3b8; white-space: nowrap;
+    }
+    .badge.online { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(52, 211, 153, 0.35); }
+    .video-wrap {
+      position: sticky; top: 0; z-index: 20; background: #000; width: 100%;
+      aspect-ratio: 16 / 9; border-bottom: 1px solid #1f2937;
+    }
+    #yt-player { width: 100%; height: 100%; }
+    .toast {
+      margin: 10px 12px 0; padding: 10px 14px; border-radius: 10px;
+      background: linear-gradient(90deg, #1d4ed8, #2563eb); color: #fff;
+      font-size: 0.9rem; font-weight: 600; display: none;
+      box-shadow: 0 4px 14px rgba(37, 99, 235, 0.4);
+    }
+    .unlock-banner {
+      margin: 10px 12px 0; padding: 11px 14px; border-radius: 10px;
+      background: #f59e0b; color: #0f172a; font-weight: 700; font-size: 0.9rem;
+      text-align: center; cursor: pointer;
+    }
+    .info-bar {
+      padding: 12px 14px 8px; border-bottom: 1px solid #1e293b;
+    }
+    .video-title { font-size: 1rem; font-weight: 700; line-height: 1.4; margin-bottom: 8px; }
+    .controls-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn {
+      padding: 7px 12px; border-radius: 8px; border: 1px solid #334155;
+      background: #1e293b; color: #f8fafc; font-size: 0.82rem; font-weight: 600;
+      text-decoration: none; cursor: pointer;
+    }
+    .btn-yt { background: #dc2626; border-color: #ef4444; color: #fff; }
+    .btn-confirm { background: #10b981; border-color: #059669; color: #fff; }
+    .transcript-list {
+      flex: 1; overflow-y: auto; padding: 10px 12px 28px;
+    }
+    .snippet-item {
+      padding: 9px 11px; border-radius: 8px; margin-bottom: 6px;
+      background: #111827; border: 1px solid #1f2937;
+      display: flex; gap: 10px; align-items: flex-start; cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .snippet-item:hover { background: #1e293b; }
+    .snippet-item.active {
+      background: rgba(37, 99, 235, 0.22); border-color: #3b82f6;
+    }
+    .ts {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #60a5fa; font-weight: 700; font-size: 0.82rem; flex-shrink: 0;
+      background: rgba(59, 130, 246, 0.14); padding: 2px 6px; border-radius: 5px;
+    }
+    .txt { font-size: 0.9rem; line-height: 1.45; color: #e2e8f0; }
+    .empty-hint { padding: 24px 14px; text-align: center; color: #94a3b8; font-size: 0.92rem; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">🍳 YesChef 語音同步播放器</div>
+    <div id="wsBadge" class="badge">連線中...</div>
+  </header>
+
+  <div class="video-wrap">
+    <div id="yt-player"></div>
+  </div>
+
+  <div id="unlockBanner" class="unlock-banner" onclick="unlockAudioAndPlay()">
+    👆 點此一下啟用手機自動播放與語音跳段音效
+  </div>
+
+  <div id="seekToast" class="toast"></div>
+
+  <div class="info-bar">
+    <div id="videoTitle" class="video-title">等待食譜影片載入...</div>
+    <div class="controls-row">
+      <button id="confirmBtn" class="btn btn-confirm" style="display:none;" onclick="confirmPending()">✅ 確認串接此食譜</button>
+      <button class="btn" onclick="localRelativeSeek(-10)">⏪ -10s</button>
+      <button class="btn" onclick="localTogglePlay()">⏯ 播放/暫停</button>
+      <button class="btn" onclick="localRelativeSeek(10)">⏩ +10s</button>
+      <a id="openYtAppBtn" class="btn btn-yt" href="https://www.youtube.com" target="_blank" rel="noopener">↗ 在 YouTube App 開啟此秒數</a>
+      <a class="btn" href="/">⚙️ 控制台</a>
+    </div>
+  </div>
+
+  <div id="transcriptBox" class="transcript-list">
+    <div class="empty-hint">對著 M5Stack（小智）說：<br/><b>「幫我把手機影片跳到電子墨水 / 慢燉那一段！」</b><br/>或點擊下方任意時間軸直接跳轉。</div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script>
+    let player = null;
+    let playerReady = false;
+    let currentVideoId = null;
+    let snippets = [];
+    let lastExecutedSeq = 0;
+    let initializedSeq = false;
+    let pendingSeekSeconds = null;
+
+    function formatMMSS(sec) {
+      const s = Math.max(0, Math.floor(sec || 0));
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`;
+      return `${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`;
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('seekToast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 5500);
+    }
+
+    function updateDeepLink(seconds) {
+      if (!currentVideoId) return;
+      const t = Math.max(0, Math.floor(seconds || 0));
+      const btn = document.getElementById('openYtAppBtn');
+      btn.href = `https://youtu.be/${currentVideoId}?t=${t}`;
+      btn.textContent = `↗ YouTube App (${formatMMSS(t)})`;
+    }
+
+    function onYouTubeIframeAPIReady() {
+      player = new YT.Player('yt-player', {
+        width: '100%',
+        height: '100%',
+        videoId: currentVideoId || '',
+        playerVars: {
+          playsinline: 1,
+          autoplay: 1,
+          rel: 0,
+          modestbranding: 1,
+          enablejsapi: 1,
+          origin: window.location.origin
+        },
+        events: {
+          onReady: () => {
+            playerReady = true;
+            if (currentVideoId) {
+              player.cueVideoById({ videoId: currentVideoId, startSeconds: pendingSeekSeconds || 0 });
+              if (pendingSeekSeconds !== null) {
+                player.seekTo(pendingSeekSeconds, true);
+                player.playVideo();
+                pendingSeekSeconds = null;
+              }
+            }
+          },
+          onStateChange: (e) => {
+            if (e.data === YT.PlayerState.PLAYING) {
+              document.getElementById('unlockBanner').style.display = 'none';
+            }
+          }
+        }
+      });
+    }
+
+    function unlockAudioAndPlay() {
+      document.getElementById('unlockBanner').style.display = 'none';
+      if (player && playerReady) {
+        player.unMute();
+        player.playVideo();
+      }
+    }
+
+    function localRelativeSeek(delta) {
+      if (!player || !playerReady) return;
+      const target = Math.max(0, (player.getCurrentTime() || 0) + delta);
+      player.seekTo(target, true);
+      player.playVideo();
+      updateDeepLink(target);
+    }
+
+    function localTogglePlay() {
+      if (!player || !playerReady) return;
+      const st = player.getPlayerState();
+      if (st === YT.PlayerState.PLAYING) player.pauseVideo();
+      else player.playVideo();
+    }
+
+    async function confirmPending() {
+      await fetch('/api/m5/confirm', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+        body: JSON.stringify({ accept: true })
+      });
+    }
+
+    function renderSnippets(list, description) {
+      const box = document.getElementById('transcriptBox');
+      if (!list || list.length === 0) {
+        if (description) {
+          box.innerHTML = `<div class="snippet-item"><div class="txt" style="white-space:pre-wrap;">${description}</div></div>`;
+        }
+        return;
+      }
+      box.innerHTML = list.map((item, idx) => `
+        <div class="snippet-item" id="snip-${idx}" onclick="jumpFromTap(${item.start}, '${item.timestamp}')">
+          <span class="ts">${item.timestamp}</span>
+          <span class="txt">${item.text}</span>
+        </div>
+      `).join('');
+    }
+
+    function jumpFromTap(sec, ts) {
+      document.getElementById('unlockBanner').style.display = 'none';
+      executeSeek(sec, `手動跳轉至 [${ts}]`);
+    }
+
+    function highlightNearestSnippet(seconds) {
+      if (!snippets || snippets.length === 0) return;
+      let bestIdx = 0;
+      for (let i = 0; i < snippets.length; i++) {
+        if (snippets[i].start <= seconds + 0.5) bestIdx = i;
+        else break;
+      }
+      document.querySelectorAll('.snippet-item.active').forEach(el => el.classList.remove('active'));
+      const targetEl = document.getElementById(`snip-${bestIdx}`);
+      if (targetEl) {
+        targetEl.classList.add('active');
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    function executeSeek(seconds, label) {
+      const sec = Math.max(0, Number(seconds) || 0);
+      updateDeepLink(sec);
+      highlightNearestSnippet(sec);
+      showToast(`⏩ ${label || ('已跳轉至 ' + formatMMSS(sec))}`);
+      if (player && playerReady) {
+        player.seekTo(sec, true);
+        player.playVideo();
+      } else {
+        pendingSeekSeconds = sec;
+      }
+    }
+
+    function handlePlayerCommand(cmd) {
+      if (!cmd || !cmd.seq) return;
+      if (!initializedSeq) {
+        lastExecutedSeq = cmd.seq;
+        initializedSeq = true;
+        return;
+      }
+      if (cmd.seq <= lastExecutedSeq) return;
+      lastExecutedSeq = cmd.seq;
+
+      if (cmd.video_id && cmd.video_id !== currentVideoId) {
+        currentVideoId = cmd.video_id;
+        if (player && playerReady) {
+          player.loadVideoById(currentVideoId, cmd.seconds || 0);
+        }
+      }
+
+      if (cmd.action === 'seek') {
+        executeSeek(cmd.seconds, cmd.label || `小智語音跳轉至 [${formatMMSS(cmd.seconds)}]`);
+      } else if (cmd.action === 'pause') {
+        if (player && playerReady) player.pauseVideo();
+        showToast('⏸ 小智已暫停影片');
+      } else if (cmd.action === 'play') {
+        if (player && playerReady) player.playVideo();
+        showToast('▶️ 小智已繼續播放影片');
+      } else if (cmd.action === 'relative_seek') {
+        if (player && playerReady) {
+          const target = Math.max(0, (player.getCurrentTime() || 0) + Number(cmd.delta || 0));
+          executeSeek(target, cmd.label || `已調整時間至 [${formatMMSS(target)}]`);
+        }
+      } else if (cmd.action === 'load' && cmd.video_id) {
+        showToast(`🎬 ${cmd.label || '已載入新食譜影片'}`);
+      }
+    }
+
+    function applyStatePayload(data) {
+      const titleEl = document.getElementById('videoTitle');
+      const confirmBtn = document.getElementById('confirmBtn');
+
+      if (data.status === 'PENDING_CONFIRM') {
+        titleEl.textContent = `⏳ 待確認串接：${data.title || data.video_id}`;
+        confirmBtn.style.display = 'inline-block';
+      } else if (data.status === 'ACTIVE') {
+        titleEl.textContent = data.title || `YouTube (${data.video_id})`;
+        confirmBtn.style.display = 'none';
+      } else {
+        titleEl.textContent = '目前尚無串接食譜，請先從手機分享 YouTube 連結';
+        confirmBtn.style.display = 'none';
+      }
+
+      if (data.video_id && data.video_id !== currentVideoId) {
+        currentVideoId = data.video_id;
+        updateDeepLink(0);
+        if (player && playerReady) {
+          player.cueVideoById(currentVideoId);
+        }
+      }
+
+      if (Array.isArray(data.snippets) && data.snippets.length !== snippets.length) {
+        snippets = data.snippets;
+        renderSnippets(snippets, data.description || '');
+      } else if ((!data.snippets || data.snippets.length === 0) && data.description && snippets.length === 0) {
+        renderSnippets([], data.description);
+      }
+
+      if (data.player_command) {
+        handlePlayerCommand(data.player_command);
+      }
+    }
+
+    function connectWebSocket() {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${location.host}/api/phone/ws`;
+      const badge = document.getElementById('wsBadge');
+      const ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        badge.textContent = '🟢 小智同步連線中';
+        badge.className = 'badge online';
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.event === 'init' || msg.event === 'state_sync') {
+            applyStatePayload(msg);
+          } else if (msg.event === 'player_command' && msg.command) {
+            if (!initializedSeq) initializedSeq = true;
+            handlePlayerCommand(msg.command);
+          }
+        } catch (e) {}
+      };
+
+      ws.onclose = () => {
+        badge.textContent = '🟠 重新連線中...';
+        badge.className = 'badge';
+        setTimeout(connectWebSocket, 2000);
+      };
+    }
+
+    // Periodic backup sync (handles mobile screen wake-up seamlessly)
+    async function pollBackupState() {
+      try {
+        const res = await fetch('/api/phone/state', {
+          headers: { 'ngrok-skip-browser-warning': 'true' }
+        });
+        if (res.ok) {
+          const data = await res.json();
+          applyStatePayload(data);
+        }
+      } catch (e) {}
+    }
+
+    // Highlight active transcript line during normal video playback
+    setInterval(() => {
+      if (player && playerReady && typeof player.getPlayerState === 'function') {
+        if (player.getPlayerState() === YT.PlayerState.PLAYING) {
+          const cur = player.getCurrentTime() || 0;
+          updateDeepLink(cur);
+        }
+      }
+    }, 1500);
+
+    connectWebSocket();
+    setInterval(pollBackupState, 3000);
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(html)
 
 
 async def handle_index_page(request: Request) -> HTMLResponse:
@@ -273,16 +805,22 @@ async def handle_index_page(request: Request) -> HTMLResponse:
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
     .card { background: #fff; border-radius: 12px; padding: 20px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
-    h1 { font-size: 1.35rem; margin-top: 0; }
+    h1 { font-size: 1.25rem; margin-top: 0; }
     input[type="text"] { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 1rem; box-sizing: border-box; margin-bottom: 12px; }
-    button { padding: 10px 16px; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-right: 8px; }
+    button, .btn-link { display: inline-block; text-decoration: none; padding: 10px 16px; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600; cursor: pointer; margin-right: 8px; margin-bottom: 6px; }
     .btn-primary { background: #ef4444; color: white; }
+    .btn-player { background: #2563eb; color: white; }
     .btn-yes { background: #10b981; color: white; }
     .btn-no { background: #64748b; color: white; }
     pre { background: #1e293b; color: #f8fafc; padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.85rem; }
   </style>
 </head>
 <body>
+  <div class="card">
+    <h1>🎬 手機語音同步播放器 (新增！)</h1>
+    <p style="margin-top:0;color:#475569;font-size:0.95rem;">在手機打開同步播放器，當對小智詢問食譜時間軸或說「跳到某一段」時，手機影片會即時自動跳轉！</p>
+    <a class="btn-link btn-player" href="/player">📱 開啟手機同步播放器 (/player)</a>
+  </div>
   <div class="card">
     <h1>1. 手機分享食譜影片連結 (HTTP POST /api/share)</h1>
     <input id="ytUrl" type="text" placeholder="貼上 YouTube 食譜連結 (例如 https://youtu.be/...)" />
@@ -297,12 +835,18 @@ async def handle_index_page(request: Request) -> HTMLResponse:
     </div>
   </div>
   <div class="card">
+    <h1>3. 測試驅動手機影片跳至指定秒數</h1>
+    <input id="seekSec" type="text" placeholder="輸入秒數 (例如 139)" value="139" />
+    <button class="btn-player" onclick="testSeek()">⏩ 推播跳轉至手機 (/api/phone/control)</button>
+  </div>
+  <div class="card">
     <h1>伺服器回應紀錄</h1>
     <pre id="logBox">等待操作...</pre>
   </div>
   <script>
+    const baseHeaders = {'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true'};
     async function refreshStatus() {
-      const res = await fetch('/api/m5/poll');
+      const res = await fetch('/api/m5/poll', {headers: baseHeaders});
       const data = await res.json();
       document.getElementById('statusBox').innerHTML =
         `<b>目前狀態：</b> ${data.status}<br/>` +
@@ -313,7 +857,7 @@ async def handle_index_page(request: Request) -> HTMLResponse:
       const url = document.getElementById('ytUrl').value;
       const res = await fetch('/api/share', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: baseHeaders,
         body: JSON.stringify({url})
       });
       const data = await res.json();
@@ -323,12 +867,22 @@ async def handle_index_page(request: Request) -> HTMLResponse:
     async function confirmRecipe(accept) {
       const res = await fetch('/api/m5/confirm', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: baseHeaders,
         body: JSON.stringify({accept})
       });
       const data = await res.json();
       document.getElementById('logBox').textContent = JSON.stringify(data, null, 2);
       refreshStatus();
+    }
+    async function testSeek() {
+      const seconds = Number(document.getElementById('seekSec').value || 0);
+      const res = await fetch('/api/phone/control', {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({action: 'seek', seconds, label: `控制台測試跳轉 (${seconds}s)`})
+      });
+      const data = await res.json();
+      document.getElementById('logBox').textContent = JSON.stringify(data, null, 2);
     }
     refreshStatus();
     setInterval(refreshStatus, 3000);
@@ -340,10 +894,14 @@ async def handle_index_page(request: Request) -> HTMLResponse:
 
 routes = [
     Route("/", endpoint=handle_index_page, methods=["GET"]),
+    Route("/player", endpoint=handle_player_page, methods=["GET"]),
     Route("/api/share", endpoint=handle_share_recipe, methods=["POST"]),
     Route("/api/m5/poll", endpoint=handle_m5_poll, methods=["GET"]),
     Route("/api/m5/confirm", endpoint=handle_m5_confirm, methods=["POST"]),
     WebSocketRoute("/api/m5/ws", endpoint=handle_m5_websocket),
+    Route("/api/phone/state", endpoint=handle_phone_state, methods=["GET"]),
+    Route("/api/phone/control", endpoint=handle_phone_control, methods=["POST"]),
+    WebSocketRoute("/api/phone/ws", endpoint=handle_phone_websocket),
 ]
 
 app = Starlette(debug=False, routes=routes)
