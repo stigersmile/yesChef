@@ -1,0 +1,21 @@
+# Environment variables & secrets
+.env
+.env.*
+!.env.example
+
+# Python virtual environment & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Runtime state & temporary atomic files
+active_recipe.json
+.active_recipe_*.json
+*.log
+
+# macOS & IDE
+.DS_Store
+.idea/
+.vscode/

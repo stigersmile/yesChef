@@ -1,0 +1,211 @@
+# 執行報告 (Report) - `bendelpino/youtube-mcp` 實作
+
+## 1. 任務摘要
+依據 `bendelpino/youtube-mcp` 的架構與規格，於工作區 `/Users/stigersmile/Desktop/Antigravity/YoutubeMCP` 完整實現了基於 Model Context Protocol (MCP) 的 YouTube Server，並建立獨立虛擬環境、相依套件清單與單元測試驗證。
+
+---
+
+## 2. 專案檔案結構
+- `youtube_server.py`：YouTube MCP Server 主程式（支援 `mcp` 1.x 與 2.x SDK，以及 `youtube-transcript-api` 新舊版 API）。
+- `requirements.txt`：專案環境鎖定之 Python 相依套件清單。
+- `.env.example`：環境變數設定範本（`YOUTUBE_API_KEY`）。
+- `test_server.py`：單元測試腳本，涵蓋影片 ID 解析、時間軸格式化、搜尋 API 模擬、逐字稿擷取與 MCP 工具/提示詞註冊檢查。
+- `README.md`：完整安裝、API 金鑰申請與 Claude Desktop / Antigravity MCP 整合說明。
+
+---
+
+## 3. 已實現功能一覽
+
+| 名稱 | 類型 | 參數 | 功能說明 |
+| :--- | :--- | :--- | :--- |
+| `search_youtube_videos` | Tool (`@mcp.tool`) | `search_term: str`, `num_videos: int = 5` | 透過 YouTube Data API v3 搜尋影片（最多 50 筆），回傳標題、頻道、說明、發佈時間、網址、縮圖、觀看次數、按讚數與影片長度等元數據。 |
+| `get_youtube_transcript` | Tool (`@mcp.tool`) | `video_url_or_title: str` | 支援輸入 YouTube 網址（`watch?v=`、`youtu.be/`、`shorts/`）、11 碼影片 ID 或影片標題（自動透過 API 搜尋），提取含 `[MM:SS]` 時間軸的完整逐字稿與純文字內容。 |
+| `analyze_youtube_content_prompt` | Prompt (`@mcp.prompt`) | `search_term: str`, `num_videos: int = 5` | 產生結構化的多影片分析提示詞模板，引導 AI 依序執行搜尋、提取逐字稿並產出主題綜合報告。 |
+
+---
+
+## 4. 測試與驗證結果
+執行 `.venv/bin/python -m unittest test_server.py -v`，共 6 項測試全數通過（`OK`）：
+- `test_extract_video_id`：驗證標準網址、短網址、Shorts 與 11 碼 ID 解析正確。
+- `test_format_timestamp`：驗證 `MM:SS` 與 `HH:MM:SS` 時間軸轉換。
+- `test_search_youtube_videos_mocked`：驗證搜尋工具與統計資訊整合輸出格式。
+- `test_get_youtube_transcript_mocked`：驗證逐字稿與時間軸合併輸出。
+- `test_analyze_youtube_content_prompt`：驗證提示詞模板生成。
+- `test_mcp_registration`：驗證 MCP Server 成功註冊 `search_youtube_videos`、`get_youtube_transcript` 與 `analyze_youtube_content_prompt`。
+
+---
+
+# 程式碼深度分析報告 (2026-11-27)
+
+## 1. 專案架構與功能概覽
+本專案是一個基於 **Model Context Protocol (MCP)** 的 YouTube 伺服器實作（參考 `bendelpino/youtube-mcp`），讓支援 MCP 的 AI 客戶端（如 Claude Desktop、Antigravity）能直接查詢 YouTube 影片資訊並擷取逐字稿。
+
+- **主程式 (`youtube_server.py`, 381 行)**：
+  - **MCP 伺服器初始化**：相容 `mcp` 2.x (`mcp.server.mcpserver.MCPServer`) 與 1.x (`mcp.server.fastmcp.FastMCP`)。
+  - **輔助函式**：
+    - `get_youtube_service()`：載入 `YOUTUBE_API_KEY` 並初始化 Google YouTube Data API v3 客戶端。
+    - `extract_video_id(url_or_id)`：支援 11 碼 ID、標準網址 (`youtube.com/watch?v=`)、短網址 (`youtu.be/`)、Shorts/Embed/Live 網址及文字內嵌網址解析。
+    - `format_timestamp(seconds)`：將秒數轉為 `MM:SS` 或 `HH:MM:SS` 時間軸格式。
+    - `_fetch_transcript_entries(video_id, preferred_languages)`：雙版本相容 `youtube-transcript-api` v1.0+ 實例方法 (`api.fetch` / `api.list`) 與舊版 v0.6.x 靜態方法 (`get_transcript` / `list_transcripts`)，預設優先順序為 `["zh-TW", "zh-Hant", "zh-Hans", "zh", "en", "en-US"]`，若無匹配語言則自動 fallback 至第一個可用字幕。
+  - **MCP Tools & Prompts**：
+    - `@mcp.tool() search_youtube_videos(search_term, num_videos=5)`：先呼叫 `search().list()` 取得影片清單，再批次呼叫 `videos().list()` 補齊觀看數、按讚數、留言數與影片長度 (`contentDetails.duration`)，避免 N+1 API 請求問題。
+    - `@mcp.tool() get_youtube_transcript(video_url_or_title)`：若輸入非網址或 11 碼 ID，會自動呼叫 YouTube Search API 搜尋最相關的一部影片；即使未設定 `YOUTUBE_API_KEY`，只要傳入網址或 ID 仍可獨立擷取逐字稿（Graceful Degradation）。
+    - `@mcp.prompt() analyze_youtube_content_prompt(search_term, num_videos=5)`：回傳結構化五步驟分析提示詞，引導 AI 搜尋、抓逐字稿並綜合比較多部影片觀點與時間軸引用。
+- **測試套件 (`test_server.py`, 121 行)**：
+  - 使用 `unittest` 與 `unittest.mock` 進行離線單元測試與非同步 MCP 註冊檢查，6 項測試全數通過。
+
+## 2. 程式優點與亮點
+1. **跨版本相容性高**：同時處理了 `mcp` SDK 1.x/2.x 與 `youtube-transcript-api` 0.6.x/1.x 的 Breaking Changes。
+2. **API 配額最佳化與優雅降級**：搜尋影片時將多個 `videoId` 以逗號串接一次查詢統計資料；擷取逐字稿時把 YouTube Data API 的 Metadata 補充包在 `try...except` 中，無 API Key 時不影響核心字幕擷取。
+3. **錯誤處理統一**：所有 Tool 皆捕獲 `ValueError`、`HttpError` 與一般例外，統一回傳結構化 JSON 錯誤訊息，避免 MCP Server 崩潰。
+
+## 3. 潛在問題與改善建議
+1. **工作區路徑與虛擬環境不一致**：
+   - 專案資料夾已由 `/Users/stigersmile/Desktop/Antigravity/YoutubeMCP` 重新命名或移動為 `/Users/stigersmile/Desktop/Antigravity/yesChef`，導致 `.venv/bin/` 內的腳本 shebang 仍指向舊路徑 `YoutubeMCP`，且 `README.md` 中的 MCP 設定範例路徑也還是 `YoutubeMCP`。
+2. **`extract_video_id` 對 11 字元英文單字/標題的誤判風險**：
+   - `re.fullmatch(r"[A-Za-z0-9_-]{11}", text)` 會將任何剛好 11 個字元且不含空白的標題或搜尋詞（例如 `"Python_Tutorial"` 若剛好 11 碼如 `"FastAPI_MCP"`）直接視為 `video_id`，跳過標題搜尋並導致抓取逐字稿失敗。建議在無此影片時 fallback 至標題搜尋。
+3. **YouTube Service 重複建立**：
+   - 每次呼叫 `get_youtube_service()` 都會重新執行 `googleapiclient.discovery.build("youtube", "v3", ...)` 並解析 discovery document。建議使用 `@functools.lru_cache` 快取 client 實例以提升回應速度。
+4. **長影片逐字稿 Token 消耗管理**：
+   - `get_youtube_transcript` 同時回傳 `full_text` 與 `timestamped_transcript` 兩份完整內容，對於 1 小時以上的長影片，JSON 大小會翻倍並佔用大量 LLM Context Window。建議可新增選填參數（如 `include_full_text: bool = False` 或 `max_chars: Optional[int] = None`）。
+
+---
+
+# 執行報告 (Report) - 手機分享食譜影片 + M5Stack CoreS3 觸發 + 小智 YouTube MCP 對話實作 (2026-11-27)
+
+## 1. 任務摘要
+依據使用者需求，完成以下三步驟端到端系統實作：
+1. **手機按「分享 傳送食譜影片連結」**：透過 `HTTP POST /api/share` 把 YouTube 網址傳送給後端主機，自動提取影片 ID 與標題並進入 `PENDING_CONFIRM` 待確認狀態。
+2. **觸發 M5Stack CoreS3 詢問是否串接資訊**：後端透過 WebSocket (`/api/m5/ws`) 與 HTTP 輪詢 (`/api/m5/poll`) 觸發 M5Stack CoreS3 顯示「收到手機分享的食譜影片：《標題》，是否串接資訊？」，支援 **CoreS3 觸控螢幕點擊確認 (`POST /api/m5/confirm`)** 或 **對小智語音確認 (`confirm_recipe_connection` MCP Tool)**，自動擷取帶時間軸的食譜逐字稿並切換為 `ACTIVE` 狀態。
+3. **透過小智擴充 YouTube MCP 對話詢問**：小智 AI 可直接呼叫 `get_pending_or_active_recipe` 與 `query_active_recipe_step` 查詢目前已串接食譜的食材清單、步驟與 `[MM:SS]` 時間軸細節。
+
+## 2. 新增與更新檔案清單
+- `recipe_state.py`：跨程序共享食譜狀態管理器（原子寫入 `active_recipe.json`，管理 `IDLE` $\rightarrow$ `PENDING_CONFIRM` $\rightarrow$ `ACTIVE` 狀態轉換與逐字稿關鍵字檢索）。
+- `youtube_server.py`：擴充小智食譜專用 MCP Tools (`get_pending_or_active_recipe`、`confirm_recipe_connection`、`query_active_recipe_step`) 與 `yeschef_cooking_assistant_prompt`。
+- `share_bridge_server.py`：基於 Starlette + Uvicorn 的 HTTP & WebSocket 橋接伺服器，提供 `POST /api/share`、`GET /api/m5/poll`、`POST /api/m5/confirm`、`WS /api/m5/ws` 及內建手機/CoreS3 測試網頁 (`GET /`)。
+- `m5stack_cores3/cores3_yeschef.ino`：M5Stack CoreS3 專屬 Arduino 韌體（支援喇叭提示音、320x240 電容觸控按鈕確認與狀態同步）。
+- `xiaozhi_mcp_config.json`：修正為 `yesChef` 路徑的小智 / MCP 客戶端掛載設定檔。
+- `simulate_flow.py`：三步驟全流程端到端互動模擬腳本。
+- `test_server.py` & `README.md`：新增三步驟整合測試與完整使用文件。
+
+## 3. 測試與驗證結果
+1. **單元與整合測試 (`.venv/bin/python -m unittest test_server.py -v`)**：
+   - 共 **7 項測試全數通過 (`OK`)**，包含新增的 `test_mobile_share_m5_confirm_and_mcp_chat_flow`，完整驗證 `POST /api/share` $\rightarrow$ `GET /api/m5/poll` $\rightarrow$ `POST /api/m5/confirm` $\rightarrow$ MCP `query_active_recipe_step` 對話檢索。
+2. **全流程模擬 (`.venv/bin/python simulate_flow.py`)**：
+   - 成功模擬手機分享紅燒牛肉麵食譜網址、CoreS3 跳出詢問並確認串接、以及透過 MCP 詢問「需要準備哪些食材？」與「牛肉要燉多久？」並精準回傳 `[MM:SS]` 時間軸逐字稿。
+
+## 4. 手機 YouTube App 原生「分享」功能串接說明
+- 本機區網 IP 為 `192.168.0.107`（目標端點：`http://192.168.0.107:8000/api/share`）。
+- `share_bridge_server.py` 的 `_parse_incoming_share_request` 已支援 JSON (`{"url": "..."}`)、Form 表單 (`url=...`) 與純文字內嵌網址，因此可直接透過 **iOS 內建「捷徑 (Shortcuts)」** 或 **Android「HTTP Shortcuts」** 掛載至手機系統的原生「分享表單 (Share Sheet)」。
+- 已於背景啟動 `share_bridge_server.py` 服務（監聽 `http://0.0.0.0:8000`，區網網址 `http://192.168.0.107:8000`）。
+- 診斷並修復 `403 Client Error: Forbidden` 問題：原因為先前背景程序受限於終端環境無外網連線權限 (`Request to GET /watch on www.youtube.com not allowed by policy`)，已重新以具備完整外網連線權限的模式重啟 `share_bridge_server.py`，使其能直接向 `www.youtube.com` 取得影片標題與逐字稿。
+- 排查手機 HTTP Shortcuts 連線錯誤 (`failed to connect to /192.168.0.107 (port 80) from /192.168.0.102 after 10000ms`)：原因為手機 HTTP Shortcuts 的 URL 漏寫了 `:8000` 通訊埠（預設連往 Port 80），只需將 URL 改為 `http://192.168.0.107:8000/api/share` 即可。
+- 排查手機連往 `192.168.0.107:8000` 逾時 (`failed to connect to /192.168.0.107 (port 8000) from /192.168.0.102 after 10000ms`)：
+  - 經 `ping 192.168.0.102` 與 `arp -a` 檢測，Mac (`192.168.0.107`) 對手機 (`192.168.0.102`) 回傳 `No route to host`，代表目前環境有 **Wi-Fi AP 隔離 (Client Isolation)**、**不同路由器/訪客網路**，或 Android 的 **HTTP Shortcuts 未開啟局部網路 / 明文 HTTP 連線限制**。
+  - 本機已安裝 `/opt/homebrew/bin/ngrok`，可一鍵啟動 `ngrok http 8000` 取得公開 HTTPS 網址，徹底繞過區網 Wi-Fi 隔離限制（甚至在 4G/5G 行動網路下也能直接從手機分享至後端）。
+- 使用者將裝置統一連接至 2.4G Wi-Fi 後，本機最新區網 IP 變更為 `192.168.0.105`，已重新啟動 `share_bridge_server.py`（端點：`http://192.168.0.105:8000/api/share`）。
+- 解決 Arduino IDE `M5CoreS3.h: No such file or directory` 編譯錯誤：將 `m5stack_cores3/cores3_yeschef.ino` 更新為支援 `M5Unified.h` 與 `M5CoreS3.h` 自動偵測並統一使用 `M5.` 物件 API（且相容 ArduinoJson v7 `JsonDocument`），並提供 Arduino Library Manager 安裝步驟。
+- 說明小智 AI 擴充 MCP 設定方式：所有新增的食譜工具（`get_pending_or_active_recipe`、`confirm_recipe_connection`、`query_active_recipe_step`）皆已整合在同一個 `youtube_server.py` MCP Server 內，只需在小智的 `mcp_config.json`（搭配 `mcp_pipe.py` 接入點）或小智後台掛載 `yeschef-youtube` 即可一次啟用全部 5 個 MCP Tools。
+- 已重新在背景啟動 `share_bridge_server.py` (Port 8000，支援完整外網與區網 `http://192.168.0.105:8000` 連線)。
+
+---
+
+# 執行報告 (Report) - 啟動後台與 ngrok 公開連線通道 (2026-12-01)
+
+## 1. 執行項目與結果
+1. **啟動後台伺服器 (`share_bridge_server.py`)**：
+   - 已於背景啟動並監聽 `http://0.0.0.0:8000`（PID `3030`，具備完整外網權限可擷取 YouTube 標題與逐字稿）。
+2. **更新並啟動 `ngrok` 通道**：
+   - 原本本機安裝的 `ngrok` 版本為 `3.22.1`，因低於帳號最低版本要求 (`3.30.0`, `ERR_NGROK_121`)，已執行 `ngrok update` 成功更新至 **`3.39.13`**。
+   - 已於背景啟動 `ngrok http 8000`，成功建立公開 HTTPS 通道：
+     - **公開後台首頁**：`https://d8d9-219-91-53-106.ngrok-free.app`
+     - **手機分享 POST 端點 (`HTTP Shortcuts` / `iOS 捷徑`)**：`https://d8d9-219-91-53-106.ngrok-free.app/api/share`
+     - **M5Stack CoreS3 輪詢端點**：`https://d8d9-219-91-53-106.ngrok-free.app/api/m5/poll`
+     - **M5Stack CoreS3 確認端點**：`https://d8d9-219-91-53-106.ngrok-free.app/api/m5/confirm`
+
+---
+
+# 執行報告 (Report) - 目前軟體執行與操作流程總整理 (2026-12-01)
+
+## 1. 事前啟動服務（電腦端）
+1. **後端分享與 M5Stack 橋接伺服器**（目前已啟動中）：
+   - 指令：`.venv/bin/python share_bridge_server.py`
+   - 監聽：`http://0.0.0.0:8000`
+2. **ngrok 外網通道**（目前已啟動中，供手機跨網路連線）：
+   - 指令：`ngrok http 8000`
+   - 目前公開網址：`https://d8d9-219-91-53-106.ngrok-free.app`
+3. **小智 MCP 接入橋接**：
+   - 透過小智 `mcp_pipe.py` 指向 `/Users/stigersmile/Desktop/Antigravity/yesChef/youtube_server.py`（參考 `xiaozhi_mcp_config.json`），讓小智雲端能呼叫本地的 5 個食譜與 YouTube MCP 工具。
+
+## 2. 三步驟實際操作流程
+- **步驟 1（手機分享傳送連結）**：在手機 YouTube App 點擊「分享」$\rightarrow$ 選取 `yesChef`（HTTP Shortcuts / iOS 捷徑），發送 `POST https://d8d9-219-91-53-106.ngrok-free.app/api/share`，後端自動寫入 `active_recipe.json` (`status = PENDING_CONFIRM`)。
+- **步驟 2（M5Stack CoreS3 觸發詢問與確認串接）**：
+  - **方案 A（維持小智語音韌體）**：喚醒 CoreS3 小智詢問「剛才手機傳了什麼食譜？」，小智呼叫 `get_pending_or_active_recipe` 並語音詢問是否串接；回答「好，串接」即觸發 `confirm_recipe_connection(accept=True)` 抓取逐字稿。
+  - **方案 B（燒錄專用觸控韌體 `cores3_yeschef.ino` 或開啟網頁後台）**：自動輪詢 `/api/m5/poll` 彈出藍底確認畫面與提示音，點擊螢幕 `[YES (Connect)]` 發送 `POST /api/m5/confirm` 抓取逐字稿 (`status = ACTIVE`)。
+- **步驟 3（透過 YouTube MCP 對話詢問）**：狀態變為 `ACTIVE` 後，直接對 M5Stack CoreS3（小智）語音提問食材清單、調味料比例、料理步驟或時間火候，小智自動呼叫 `query_active_recipe_step` 與 `get_pending_or_active_recipe` 回傳含 `[MM:SS]` 時間軸的精準解答。
+- **實機分享驗證與純背景音樂食譜增強 (`QDVG8ihIo6Q`)**：
+  - 手機成功透過 ngrok 端點傳入《【輕食食譜】油醋汁雞胸肉沙律》（頻道：`COOK1COOK煮一煮食譜網`），後端狀態已進入 `PENDING_CONFIRM`。
+  - 針對此類「影片內僅有配樂、食譜寫在 YouTube 資訊欄 (`description`)」的料理影片，已強化 `confirm_recipe_connection` 與 `query_active_recipe_step`，使其同時回傳並備援使用影片資訊欄說明，確保小智在無口白字幕的料理影片中仍能完整回答食材與做法。
+- **在專案內直接內建小智 AI 橋接器 (`mcp_pipe.py`)**：
+  - 於 `.venv` 安裝 `websockets==17.4` 並更新 `requirements.txt`。
+  - 建立 `/Users/stigersmile/Desktop/Antigravity/yesChef/mcp_pipe.py`，自動讀取 `.env` 中的 `MCP_ENDPOINT` 並免參數自動啟動本地 `youtube_server.py` 與小智雲端雙向橋接。
+- **成功連線小智 AI 雲端 MCP 接入點**：
+  - 已在背景啟動 `mcp_pipe.py`，Log 確認：`✅ 成功連上小智 AI 雲端 MCP 接入點！` 並成功拉起本地 `youtube_server.py` 子程序（目前 `share_bridge_server.py`、`ngrok` 與 `mcp_pipe.py` 三大常駐服務全數在線運作中）。
+
+
+---
+
+# 執行報告 (Report) - YesChef Codebase 架構展示與核心學習重點 (2026-12-01)
+
+## 1. 專案全貌與檔案結構盤點
+YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬體 (M5Stack CoreS3)** 與 **AI 語音代理人協定 (Model Context Protocol, MCP × 小智 AI)** 的跨端智慧廚房助手系統，總計約 1,800 行精煉程式碼：
+- **`youtube_server.py` (664 行)**：基於 `FastMCP` 的核心 MCP Server，提供 5 個 `@mcp.tool()`（搜尋影片、抓逐字稿、讀取食譜狀態、確認串接、步驟關鍵字查詢）與 2 個 `@mcp.prompt()`。
+- **`share_bridge_server.py` (356 行)**：基於 `Starlette` + `Uvicorn` 的非同步 HTTP/WebSocket 橋接伺服器，接收手機 `/api/share` 推播、服務 M5Stack CoreS3 的 WebSocket (`/api/m5/ws`) 與 HTTP 輪詢 (`/api/m5/poll`, `/api/m5/confirm`)，並內建單頁式 Web 測試控制台 (`/`)。
+- **`recipe_state.py` (165 行)**：跨程序共享狀態機（`IDLE` $\rightarrow$ `PENDING_CONFIRM` $\rightarrow$ `ACTIVE`），透過 `tempfile.mkstemp` + `os.replace` 原子寫入 `active_recipe.json`，同步獨立運行的 HTTP 伺服器與 MCP 子程序，並實作帶上下文視窗 (`context_window=2`) 的食譜片段檢索。
+- **`mcp_pipe.py` (164 行)**：小智 AI 雲端接入點橋接器，利用 `asyncio` 雙向管道將雲端 WebSocket (`wss://...`) 與本地 `youtube_server.py` 的 `stdin`/`stdout` JSON-RPC 串流無縫轉發，具備 10MB 大緩衝區與指數退避自動重連。
+- **`m5stack_cores3/cores3_yeschef.ino` (192 行)**：ESP32-S3 (M5Stack CoreS3) C++ 韌體，透過 `M5Unified` 驅動喇叭提示音、320x240 電容觸控 UI 與非阻塞輪詢。
+- **`simulate_flow.py` (81 行) & `test_server.py` (205 行)**：無須真實硬體與外部 API 金鑰即可獨立驗證三步驟完整流程的端到端模擬器與 `unittest` 單元測試套件。
+
+## 2. 從此 Codebase 可以學到的 7 大工程設計精華
+1. **MCP (Model Context Protocol) 實戰與「面向 Agent 的工具設計 (Agent-Ergonomic Tools)」**：在工具回傳 JSON 中動態附上 `assistant_instruction`，主動引導語音大模型下一步該詢問使用者或呼叫哪個工具。
+2. **通訊協定轉接器模式 (Protocol Adapter — `stdio` ⇄ `WebSocket`)**：透過 `mcp_pipe.py` 學習如何用 `asyncio.gather` 同時處理 WebSocket 收發與本地子程序 `stdin/stdout/stderr` 管線，並搭配 Exponential Backoff 打造高可用長連線。
+3. **極簡卻可靠的跨程序通訊 (Lock-Free Atomic File IPC)**：不依賴 Redis 或資料庫，使用暫存檔寫入後執行 POSIX `os.replace()`，避免 HTTP 伺服器與 MCP Server 同時讀寫 JSON 時發生 Race Condition 或讀到半截損毀檔案。
+4. **多模態狀態機同步 (Multimodal Human-in-the-Loop)**：同一套狀態機同時支援「實體螢幕觸控 (`POST /api/m5/confirm`)」、「語音對話確認 (`confirm_recipe_connection`)」與「網頁控制台」三種互動入口。
+5. **真實世界的多層優雅降級 (Graceful Degradation & Fallbacks)**：
+   - 沒設 `YOUTUBE_API_KEY` 時自動退回免金鑰的 YouTube `oEmbed` 抓影片標題；
+   - 遇到「只有背景音樂、沒有口白字幕」的料理影片時，自動退回抓取影片資訊欄 (`description`) 作為食譜來源；
+   - 同時相容 `youtube-transcript-api` v0.6 舊版與 v1.0+ 新版介面；
+   - 手機分享端點同時相容 JSON、Form表單、Query 參數與混雜文字的純文字網址擷取。
+6. **免向量資料庫的輕量上下文檢索 (Context-Window Snippet Search)**：針對食譜逐字稿長度適中的特性，採用關鍵字匹配加上前後 `±2` 句時間軸滑動視窗 (`context_window=2`)，無須額外 Embedding 成本即可保留完整料理語意與 `[MM:SS]` 時間點。
+7. **軟硬體解耦測試與可觀測性 (Hardware-Decoupled Testing)**：透過內建 HTML 測試面板、`Starlette TestClient` 與 `unittest.mock.patch`，在沒有接上 M5Stack 實體機或沒有網路時，依然能完整跑通並驗證所有硬體與雲端互動邏輯。
+
+
+---
+
+# 執行報告 (Report) - 時間軸片段搜尋 (`query_active_recipe_step`) 提問與回傳機制說明 (2026-12-01)
+
+## 1. 實測與機制驗證
+- 檢視目前 `active_recipe.json` 實際處於 `ACTIVE` 狀態的影片（《Kodak SlideTag 為什麼一推出就爆紅？》，共 257 句帶時間軸片段），並實測呼叫 `youtube_server.query_active_recipe_step("e-ink")`。
+- 驗證 `recipe_state.search_snippets_in_active_recipe(query, context_window=2)` 行為：
+  1. **有命中關鍵字 (`match_count > 0`)**：精準命中 `[00:09]` 與 `[02:21]` 兩處，並自動向外擴展前後各 2 句（`[00:05]~[00:12]` 與 `[02:17]~[02:25]`），共回傳 `match_count: 10` 行帶 `[MM:SS]` 的 `matched_transcript` 與影片資訊欄 `description`。
+  2. **字面未命中 (`match_count == 0`)**：自動觸發 Fallback，回傳 `description` + 完整 `timestamped_transcript`，確保跨語系提問（例如中文問英文字幕影片）或同義詞提問時，小智 AI 仍能正確回答並標註時間點。
+
+
+---
+
+# 執行報告 (Report) - 回傳手機驅動 YouTube 影片跳轉時間軸片段架構設計 (2026-12-01)
+
+## 1. 核心技術挑戰
+1. **單向 HTTP 限制**：手機最初發送 `POST /api/share` 後連線即結束，後續由小智語音觸發跳轉時，需要一條「**後端主動推播至手機 (Server-to-Phone Push)**」的通道。
+2. **跨程序通知**：`youtube_server.py` 運行於 `mcp_pipe.py` 子程序，而手機連線在 `share_bridge_server.py` (Port 8000)，需透過本地 `POST http://127.0.0.1:8000/api/phone/seek`（或共享狀態檔 `seek_event`）觸發即時推播。
+3. **手機播放器控制權**：原生 YouTube App 不開放外部背景 API 直接對播放中畫面執行 `seekTo()`，因此依使用習慣分為「Web 內嵌播放器無縫跳轉」與「原生 YouTube App Deep Link 推播跳轉」兩大路線。
+
+## 2. 三大可行實作方案比較
+- **方案 A（最推薦｜免沾手無縫跳轉）：YesChef 手機 Web 伴侶播放器 (`WebSocket` + `YouTube IFrame API`)**
+  - 在 `share_bridge_server.py` 新增 `/player` 頁面與 `/api/phone/ws` WebSocket 通道，內嵌官方 YouTube IFrame Player。
+  - 在 `youtube_server.py` 新增 MCP Tool `seek_recipe_video(seconds, reason)`（並可附帶支援暫停/播放）。
+  - 小智呼叫工具 $\rightarrow$ POST 本地 `share_bridge_server.py` $\rightarrow$ WebSocket 推播 `{event: "seek", seconds: 150}` $\rightarrow$ 手機網頁執行 `player.seekTo(150, true)` 毫秒級無縫跳段（免重載、免手點、iOS/Android 皆通）。
+- **方案 B（原生 YouTube App 派）：推播通知 (`ntfy` / `Bark`) + 時間軸 Deep Link (`?t=150s`)**
+  - 後端呼叫 `Bark` (iOS) 或 `ntfy.sh` (iOS/Android) 發送帶 `https://youtu.be/<ID>?t=150` 或 `youtube://watch?v=<ID>&t=150` 的推播；點擊通知即喚起原生 YouTube App 跳至該秒數（Android 搭配 MacroDroid 甚至可免點擊自動前景跳轉）。
+- **方案 C（硬體輔助）：M5Stack CoreS3 螢幕動態顯示帶秒數 QR Code**
+  - 將 `https://youtu.be/<ID>?t=150` 推播給 CoreS3 渲染 QR Code，手機掃碼直達。

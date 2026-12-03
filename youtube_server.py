@@ -1,0 +1,664 @@
+import json
+import os
+import re
+from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
+
+from dotenv import load_dotenv
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+try:
+    from mcp.server.mcpserver import MCPServer as FastMCP
+except ImportError:
+    from mcp.server.fastmcp import FastMCP
+from youtube_transcript_api import YouTubeTranscriptApi
+
+import recipe_state
+
+# Load environment variables from .env file
+load_dotenv()
+
+YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY")
+
+# Initialize FastMCP server
+mcp = FastMCP("youtube-mcp")
+
+
+def get_youtube_service():
+    """Create and return a YouTube Data API v3 service instance."""
+    api_key = os.getenv("YOUTUBE_API_KEY") or YOUTUBE_API_KEY
+    if not api_key or api_key == "your_actual_api_key_here":
+        raise ValueError(
+            "YOUTUBE_API_KEY is not set. Please set YOUTUBE_API_KEY in your .env file or environment variables."
+        )
+    return build("youtube", "v3", developerKey=api_key)
+
+
+def extract_video_id(url_or_id: str) -> Optional[str]:
+    """
+    Extract the 11-character YouTube video ID from a URL or direct ID string.
+    Returns None if the input does not match a known URL pattern or 11-char ID.
+    """
+    text = url_or_id.strip()
+
+    # Direct 11-character video ID (no spaces or slashes)
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", text):
+        return text
+
+    # Parse URL formats
+    parsed = urlparse(text)
+    if parsed.hostname in ("youtu.be", "www.youtu.be"):
+        vid = parsed.path.lstrip("/").split("/")[0]
+        if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+            return vid
+
+    if parsed.hostname and ("youtube.com" in parsed.hostname or "youtube-nocookie.com" in parsed.hostname):
+        if parsed.path == "/watch":
+            qs = parse_qs(parsed.query)
+            if "v" in qs and re.fullmatch(r"[A-Za-z0-9_-]{11}", qs["v"][0]):
+                return qs["v"][0]
+        for prefix in ("/embed/", "/v/", "/shorts/", "/live/"):
+            if parsed.path.startswith(prefix):
+                vid = parsed.path[len(prefix) :].split("/")[0].split("?")[0]
+                if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                    return vid
+
+    # Regex fallback for URLs embedded in text (e.g., mobile share text with title + URL)
+    match = re.search(
+        r"(?:v=|youtu\.be/|embed/|shorts/|live/)([A-Za-z0-9_-]{11})",
+        text,
+    )
+    if match:
+        return match.group(1)
+
+    return None
+
+
+def format_timestamp(seconds: float) -> str:
+    """Convert seconds into [HH:]MM:SS string format."""
+    total_seconds = int(seconds)
+    hours = total_seconds // 3600
+    minutes = (total_seconds % 3600) // 60
+    secs = total_seconds % 60
+    if hours > 0:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def fetch_video_metadata_optional(video_id: str) -> Dict[str, Any]:
+    """
+    Optionally fetch video metadata from YouTube Data API v3 if YOUTUBE_API_KEY is available.
+    Falls back to oEmbed or empty metadata if no API key is configured.
+    """
+    try:
+        youtube = get_youtube_service()
+        vid_res = youtube.videos().list(id=video_id, part="snippet,statistics").execute()
+        items = vid_res.get("items", [])
+        if items:
+            snippet = items[0].get("snippet", {})
+            stats = items[0].get("statistics", {})
+            return {
+                "title": snippet.get("title", ""),
+                "channel": snippet.get("channelTitle", ""),
+                "published_at": snippet.get("publishedAt", ""),
+                "description": snippet.get("description", ""),
+                "view_count": stats.get("viewCount"),
+                "like_count": stats.get("likeCount"),
+            }
+    except Exception:
+        pass
+    return {}
+
+
+def _fetch_transcript_entries(video_id: str, preferred_languages: Optional[List[str]] = None) -> Dict[str, Any]:
+    """
+    Fetch transcript entries using youtube-transcript-api, compatible with both
+    v1.0+ instance API and older v0.6.x static API.
+    """
+    langs = preferred_languages or ["zh-TW", "zh-Hant", "zh-Hans", "zh", "en", "en-US"]
+
+    # Check if new youtube-transcript-api (v1.0+) instance methods exist
+    api = YouTubeTranscriptApi()
+    if hasattr(api, "fetch"):
+        try:
+            fetched = api.fetch(video_id, languages=langs)
+            raw_snippets = [
+                {"text": s.text, "start": s.start, "duration": s.duration}
+                for s in fetched
+            ]
+            return {
+                "language": getattr(fetched, "language", "unknown"),
+                "language_code": getattr(fetched, "language_code", "unknown"),
+                "is_generated": getattr(fetched, "is_generated", False),
+                "snippets": raw_snippets,
+            }
+        except Exception:
+            # Fallback to any available transcript language
+            transcript_list = api.list(video_id)
+            first_transcript = next(iter(transcript_list))
+            fetched = first_transcript.fetch()
+            raw_snippets = [
+                {"text": s.text, "start": s.start, "duration": s.duration}
+                for s in fetched
+            ]
+            return {
+                "language": getattr(fetched, "language", "unknown"),
+                "language_code": getattr(fetched, "language_code", "unknown"),
+                "is_generated": getattr(fetched, "is_generated", False),
+                "snippets": raw_snippets,
+            }
+    else:
+        # Legacy v0.6.x API
+        try:
+            raw_snippets = YouTubeTranscriptApi.get_transcript(video_id, languages=langs)
+            return {
+                "language": "auto",
+                "language_code": langs[0],
+                "is_generated": False,
+                "snippets": raw_snippets,
+            }
+        except Exception:
+            transcript_list = YouTubeTranscriptApi.list_transcripts(video_id)
+            first_transcript = next(iter(transcript_list))
+            raw_snippets = first_transcript.fetch()
+            return {
+                "language": getattr(first_transcript, "language", "unknown"),
+                "language_code": getattr(first_transcript, "language_code", "unknown"),
+                "is_generated": getattr(first_transcript, "is_generated", False),
+                "snippets": raw_snippets,
+            }
+
+
+def build_transcript_payload(video_id: str, video_metadata: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Fetch and format transcript payload for a given video_id."""
+    metadata = video_metadata or fetch_video_metadata_optional(video_id)
+    transcript_data = _fetch_transcript_entries(video_id)
+    snippets = transcript_data["snippets"]
+
+    formatted_lines = []
+    full_text_parts = []
+    normalized_snippets = []
+    total_duration = 0.0
+
+    for entry in snippets:
+        start = float(entry.get("start", 0.0))
+        duration = float(entry.get("duration", 0.0))
+        text = str(entry.get("text", "")).replace("\n", " ").strip()
+        timestamp = format_timestamp(start)
+        formatted_lines.append(f"[{timestamp}] {text}")
+        full_text_parts.append(text)
+        normalized_snippets.append(
+            {
+                "timestamp": timestamp,
+                "start": start,
+                "duration": duration,
+                "text": text,
+            }
+        )
+        total_duration = max(total_duration, start + duration)
+
+    return {
+        "video_id": video_id,
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "metadata": metadata,
+        "language": transcript_data.get("language"),
+        "language_code": transcript_data.get("language_code"),
+        "is_generated": transcript_data.get("is_generated"),
+        "snippet_count": len(snippets),
+        "estimated_duration": format_timestamp(total_duration),
+        "snippets": normalized_snippets,
+        "full_text": " ".join(full_text_parts),
+        "timestamped_transcript": "\n".join(formatted_lines),
+    }
+
+
+@mcp.tool()
+def search_youtube_videos(search_term: str, num_videos: int = 5) -> str:
+    """
+    Search YouTube for videos based on a search term and return video metadata.
+
+    Args:
+        search_term: The query string to search for on YouTube.
+        num_videos: Number of video results to return (default: 5, max: 50).
+
+    Returns:
+        JSON string containing video titles, channels, descriptions, URLs, and statistics.
+    """
+    num_videos = max(1, min(int(num_videos), 50))
+
+    try:
+        youtube = get_youtube_service()
+        search_response = (
+            youtube.search()
+            .list(
+                q=search_term,
+                part="id,snippet",
+                maxResults=num_videos,
+                type="video",
+            )
+            .execute()
+        )
+
+        items = search_response.get("items", [])
+        video_ids = [
+            item["id"]["videoId"]
+            for item in items
+            if "id" in item and "videoId" in item["id"]
+        ]
+
+        stats_by_id: Dict[str, Dict[str, Any]] = {}
+        if video_ids:
+            videos_response = (
+                youtube.videos()
+                .list(
+                    id=",".join(video_ids),
+                    part="statistics,contentDetails",
+                )
+                .execute()
+            )
+            for v_item in videos_response.get("items", []):
+                stats_by_id[v_item["id"]] = {
+                    "statistics": v_item.get("statistics", {}),
+                    "contentDetails": v_item.get("contentDetails", {}),
+                }
+
+        results = []
+        for item in items:
+            video_id = item.get("id", {}).get("videoId")
+            if not video_id:
+                continue
+            snippet = item.get("snippet", {})
+            extra = stats_by_id.get(video_id, {})
+            stats = extra.get("statistics", {})
+            content_details = extra.get("contentDetails", {})
+
+            results.append(
+                {
+                    "video_id": video_id,
+                    "title": snippet.get("title", ""),
+                    "channel": snippet.get("channelTitle", ""),
+                    "channel_id": snippet.get("channelId", ""),
+                    "published_at": snippet.get("publishedAt", ""),
+                    "description": snippet.get("description", ""),
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "thumbnail": snippet.get("thumbnails", {}).get("high", {}).get("url", ""),
+                    "duration": content_details.get("duration", ""),
+                    "view_count": stats.get("viewCount"),
+                    "like_count": stats.get("likeCount"),
+                    "comment_count": stats.get("commentCount"),
+                }
+            )
+
+        return json.dumps(
+            {
+                "search_term": search_term,
+                "count": len(results),
+                "videos": results,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    except ValueError as e:
+        return json.dumps({"error": str(e)}, ensure_ascii=False, indent=2)
+    except HttpError as e:
+        return json.dumps(
+            {"error": f"YouTube API HTTP error: {e.reason}", "status_code": e.resp.status},
+            ensure_ascii=False,
+            indent=2,
+        )
+    except Exception as e:
+        return json.dumps({"error": f"Unexpected error: {str(e)}"}, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def get_youtube_transcript(video_url_or_title: str) -> str:
+    """
+    Extract the full transcript with timestamps and metadata from a YouTube video.
+
+    Args:
+        video_url_or_title: A YouTube video URL, 11-character video ID, or video title/search term.
+
+    Returns:
+        JSON string containing video metadata, timestamped transcript lines, and full text.
+    """
+    video_id = extract_video_id(video_url_or_title)
+    video_metadata: Dict[str, Any] = {}
+
+    # If input is not a direct URL or 11-char ID, try searching by title via YouTube API
+    if not video_id:
+        try:
+            youtube = get_youtube_service()
+            search_res = (
+                youtube.search()
+                .list(q=video_url_or_title, part="id,snippet", maxResults=1, type="video")
+                .execute()
+            )
+            items = search_res.get("items", [])
+            if not items:
+                return json.dumps(
+                    {"error": f"No YouTube video found matching title: '{video_url_or_title}'"},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            video_id = items[0]["id"]["videoId"]
+            snippet = items[0].get("snippet", {})
+            video_metadata = {
+                "title": snippet.get("title", ""),
+                "channel": snippet.get("channelTitle", ""),
+                "published_at": snippet.get("publishedAt", ""),
+                "description": snippet.get("description", ""),
+            }
+        except Exception as e:
+            return json.dumps(
+                {
+                    "error": (
+                        f"Could not extract video ID from '{video_url_or_title}' and title search failed: {str(e)}"
+                    )
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+
+    try:
+        payload = build_transcript_payload(video_id, video_metadata)
+        # Keep backward-compatible output format
+        result = {
+            "video_id": payload["video_id"],
+            "url": payload["url"],
+            "metadata": payload["metadata"],
+            "language": payload["language"],
+            "language_code": payload["language_code"],
+            "is_generated": payload["is_generated"],
+            "snippet_count": payload["snippet_count"],
+            "estimated_duration": payload["estimated_duration"],
+            "full_text": payload["full_text"],
+            "timestamped_transcript": payload["timestamped_transcript"],
+        }
+        return json.dumps(result, ensure_ascii=False, indent=2)
+
+    except Exception as e:
+        return json.dumps(
+            {
+                "video_id": video_id,
+                "url": f"https://www.youtube.com/watch?v={video_id}",
+                "error": f"Failed to retrieve transcript: {str(e)}",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+
+@mcp.tool()
+def get_pending_or_active_recipe() -> str:
+    """
+    [YesChef / 小智食譜助手專用] 取得目前手機分享待確認 (PENDING_CONFIRM) 或已串接成功 (ACTIVE) 的 YouTube 食譜影片資訊與逐字稿。
+    當使用者問「剛才手機分享了什麼食譜？」、「目前串接的是哪部影片？」、「這道菜需要什麼食材？」、「食譜步驟是什麼？」時優先呼叫此工具。
+
+    Returns:
+        JSON string describing the current recipe status (IDLE, PENDING_CONFIRM, or ACTIVE),
+        metadata, and full timestamped transcript if ACTIVE.
+    """
+    state = recipe_state.load_recipe_state()
+    status = state.get("status", "IDLE")
+
+    if status == "PENDING_CONFIRM":
+        return json.dumps(
+            {
+                "status": "PENDING_CONFIRM",
+                "video_id": state.get("video_id"),
+                "url": state.get("url"),
+                "title": state.get("title"),
+                "channel": state.get("channel"),
+                "assistant_instruction": (
+                    f"手機剛分享了一部食譜影片：《{state.get('title')}》。"
+                    "請詢問使用者是否要串接這部食譜資訊？若使用者回答「好/是/確認串接」，請呼叫 confirm_recipe_connection(accept=True)。"
+                ),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    if status == "ACTIVE":
+        return json.dumps(
+            {
+                "status": "ACTIVE",
+                "video_id": state.get("video_id"),
+                "url": state.get("url"),
+                "title": state.get("title"),
+                "channel": state.get("channel"),
+                "estimated_duration": state.get("estimated_duration"),
+                "language": state.get("language"),
+                "snippet_count": state.get("snippet_count"),
+                "description": state.get("description"),
+                "timestamped_transcript": state.get("timestamped_transcript"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    return json.dumps(
+        {
+            "status": "IDLE",
+            "message": state.get("prompt_message", "目前尚未串接任何食譜影片，請先從手機分享 YouTube 食譜連結。"),
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+def confirm_recipe_connection(accept: bool = True) -> str:
+    """
+    [YesChef / M5Stack CoreS3 小智語音確認專用] 確認或取消串接手機剛分享的 YouTube 食譜影片。
+    當 M5Stack CoreS3 詢問「是否串接資訊」後，若使用者回答「是 / 好 / 確認串接」，請以 accept=True 呼叫此工具；
+    若使用者回答「否 / 取消 / 不要」，請以 accept=False 呼叫此工具。
+
+    Args:
+        accept: True 表示確認串接並立即載入食譜逐字稿；False 表示取消串接。
+
+    Returns:
+        JSON string containing the updated status and recipe transcript data.
+    """
+    state = recipe_state.load_recipe_state()
+    video_id = state.get("video_id")
+
+    if not accept:
+        cleared = recipe_state.clear_recipe_state("使用者已取消串接該食譜影片。")
+        return json.dumps(
+            {
+                "status": cleared["status"],
+                "message": cleared["prompt_message"],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    if not video_id:
+        return json.dumps(
+            {
+                "status": "IDLE",
+                "error": "目前沒有待確認的手機分享食譜影片。請先從手機透過 HTTP POST 分享 YouTube 連結。",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    try:
+        existing_meta = {
+            "title": state.get("title") or "",
+            "channel": state.get("channel") or "",
+            "published_at": state.get("published_at") or "",
+            "description": state.get("description") or "",
+        }
+        if not existing_meta["channel"] and not existing_meta["description"]:
+            fetched_meta = fetch_video_metadata_optional(video_id)
+            existing_meta.update({k: v for k, v in fetched_meta.items() if v})
+
+        try:
+            payload = build_transcript_payload(video_id, existing_meta)
+        except Exception as transcript_err:
+            # Many cooking videos only have BGM + recipe details in the YouTube description
+            if existing_meta.get("description"):
+                payload = {
+                    "video_id": video_id,
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "metadata": existing_meta,
+                    "language": "description-fallback",
+                    "language_code": "zh",
+                    "is_generated": False,
+                    "snippet_count": 0,
+                    "estimated_duration": None,
+                    "snippets": [],
+                    "full_text": existing_meta["description"],
+                    "timestamped_transcript": f"[影片資訊欄食譜說明]\n{existing_meta['description']}",
+                }
+            else:
+                raise transcript_err
+
+        active_state = recipe_state.set_active_recipe(
+            video_id=video_id,
+            url=payload["url"],
+            metadata=payload["metadata"],
+            transcript_info=payload,
+        )
+        return json.dumps(
+            {
+                "status": "ACTIVE",
+                "message": active_state["prompt_message"],
+                "video_id": active_state["video_id"],
+                "title": active_state["title"],
+                "channel": active_state["channel"],
+                "description": active_state["description"],
+                "estimated_duration": active_state["estimated_duration"],
+                "snippet_count": active_state["snippet_count"],
+                "timestamped_transcript": active_state["timestamped_transcript"],
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    except Exception as e:
+        return json.dumps(
+            {
+                "status": state.get("status"),
+                "video_id": video_id,
+                "error": f"串接食譜逐字稿失敗: {str(e)}",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+
+@mcp.tool()
+def query_active_recipe_step(query: str) -> str:
+    """
+    [YesChef / 小智食譜對話專用] 在目前已經串接成功 (ACTIVE) 的食譜影片逐字稿中，搜尋特定步驟、食材、調味料、火候或時間軸。
+    當使用者在料理過程中問「醬汁比例是多少？」、「牛肉要燉多久？」、「下一步是什麼？」時呼叫此工具。
+
+    Args:
+        query: 要查詢的料理關鍵字（例如「食材」、「醬油」、「大火」、「下一步」）。若傳入空字串則回傳完整食譜逐字稿。
+
+    Returns:
+        JSON string with matching timestamped transcript segments or full transcript.
+    """
+    state = recipe_state.load_recipe_state()
+    status = state.get("status", "IDLE")
+
+    if status == "PENDING_CONFIRM":
+        return json.dumps(
+            {
+                "status": "PENDING_CONFIRM",
+                "title": state.get("title"),
+                "message": (
+                    f"手機分享的《{state.get('title')}》尚未確認串接。"
+                    "請先詢問使用者是否確認串接，或先呼叫 confirm_recipe_connection(accept=True)。"
+                ),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    if status != "ACTIVE":
+        return json.dumps(
+            {
+                "status": "IDLE",
+                "error": "目前沒有已串接的食譜影片，請先從手機分享 YouTube 食譜連結並確認串接。",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    matched = recipe_state.search_snippets_in_active_recipe(query, context_window=2)
+    if matched:
+        matched_lines = [f"[{s.get('timestamp', '00:00')}] {s.get('text', '')}" for s in matched]
+        return json.dumps(
+            {
+                "status": "ACTIVE",
+                "title": state.get("title"),
+                "description": state.get("description"),
+                "query": query,
+                "match_count": len(matched),
+                "matched_transcript": "\n".join(matched_lines),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    # Fallback: return video description + full timestamped transcript so the LLM can still answer accurately
+    return json.dumps(
+        {
+            "status": "ACTIVE",
+            "title": state.get("title"),
+            "description": state.get("description"),
+            "query": query,
+            "match_count": 0,
+            "note": "未在逐字稿找到完全符合字面的片段，以下提供影片資訊欄食譜說明與完整逐字稿供直接回答：",
+            "timestamped_transcript": state.get("timestamped_transcript"),
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.prompt()
+def analyze_youtube_content_prompt(search_term: str, num_videos: int = 5) -> str:
+    """
+    Generate an AI prompt template for comprehensive YouTube content analysis on a topic.
+
+    Args:
+        search_term: The topic or query to search and analyze on YouTube.
+        num_videos: Number of videos to include in the analysis (default: 5).
+    """
+    return f"""Please perform a comprehensive analysis of YouTube content about "{search_term}" by following these steps:
+
+1. **Search Videos**:
+   Use the `search_youtube_videos` tool with `search_term="{search_term}"` and `num_videos={num_videos}` to find the top relevant videos.
+
+2. **Extract Transcripts**:
+   For each relevant video returned, use the `get_youtube_transcript` tool to fetch its full timestamped transcript.
+
+3. **Synthesize & Analyze**:
+   Provide a structured report covering:
+   - **Overview of Videos Analyzed**: Titles, channels, publication dates, views, and links.
+   - **Key Themes & Consensus**: Common insights, main arguments, and recurring topics across the videos.
+   - **Unique Perspectives & Contrasts**: Notable differences in opinion, methodology, or depth between creators.
+   - **Key Quotes & Timestamps**: Important takeaways cited with their `[MM:SS]` timestamps and video references.
+   - **Actionable Summary**: A concise conclusion synthesizing the most valuable findings on "{search_term}".
+"""
+
+
+@mcp.prompt()
+def yeschef_cooking_assistant_prompt() -> str:
+    """
+    [YesChef 小智廚房助手提示詞] 指導 AI 如何配合手機分享、M5Stack CoreS3 串接確認與食譜語音問答。
+    """
+    return """你是 YesChef 智慧廚房料理助手，運行於 M5Stack CoreS3 (小智 AI) 與 YouTube MCP Server 上。
+請遵循以下互動原則：
+1. **檢查目前食譜狀態**：當使用者開始對話或詢問食譜時，先呼叫 `get_pending_or_active_recipe`。
+2. **確認串接流程**：若狀態為 `PENDING_CONFIRM`，主動告訴使用者：「收到您手機分享的食譜影片《標題》，請問要串接這份食譜資訊嗎？」當使用者回答「好/是/確認」，立即呼叫 `confirm_recipe_connection(accept=True)`。
+3. **料理問答流程**：當狀態為 `ACTIVE` 時，根據使用者的問題（如食材清單、調味料比例、料理步驟、時間火候），使用 `get_pending_or_active_recipe` 或 `query_active_recipe_step` 查詢逐字稿，並給出適合語音播報、簡潔明確且附帶影片時間點 `[MM:SS]` 的回答。
+"""
+
+
+if __name__ == "__main__":
+    mcp.run()

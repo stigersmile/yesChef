@@ -1,0 +1,74 @@
+# Todo List - 實現 bendelpino/youtube-mcp
+
+- [x] 接收任務並查詢 `bendelpino/youtube-mcp` 專案資訊與架構
+- [x] 建立 Python 專案環境（使用 `.venv` 與 `requirements.txt` 管理相依套件）
+- [x] 實作 YouTube MCP Server 核心功能（`youtube_server.py`）：
+  - [x] `search_youtube_videos`：搜尋 YouTube 影片並回傳標題、頻道、說明、URL 與元數據
+  - [x] `get_youtube_transcript`：透過影片 URL、ID 或標題取得帶時間軸的逐字稿
+  - [x] `analyze_youtube_content_prompt`：內建 AI 內容分析提示詞模板
+- [x] 建立 `.env.example`、`README.md` 與設定檔範例
+- [x] 撰寫並執行測試（`test_server.py`）驗證 MCP Server 工具與提示詞註冊功能
+- [x] 將執行結果寫入 `report.md`
+
+# Todo List - 專案程式碼分析 (2026-11-27)
+
+- [x] 接收任務並將分析任務記錄至 `todolist.md`
+- [x] 檢視專案所有程式碼與設定檔（`youtube_server.py`, `test_server.py`, `requirements.txt`, `README.md`）
+- [x] 分析程式架構、核心邏輯、潛在問題與改善建議
+- [x] 將分析執行結果寫入 `report.md` 並回覆使用者
+
+# Todo List - 手機分享食譜影片 + M5Stack 觸發 + YouTube MCP 對話架構設計與實作 (2026-11-27)
+
+- [x] 接收任務並釐清手機端、M5Stack 通訊方式與對話介面的架構細節
+- [x] 建立共享食譜狀態管理器 (`recipe_state.py`)
+- [x] 擴充 YouTube MCP Server 工具與提示詞 (`youtube_server.py`) 以支援小智 MCP 語音確認與對話問答
+- [x] 實作 HTTP POST 手機分享與 M5Stack CoreS3 WebSocket/HTTP 觸發伺服器 (`share_bridge_server.py`)
+- [x] 建立 M5Stack CoreS3 韌體範例 (`m5stack_cores3/cores3_yeschef.ino`)、小智 MCP 設定範例與全流程模擬腳本 (`simulate_flow.py`)
+- [x] 撰寫測試 (`test_server.py`) 並將執行結果寫入 `report.md`
+- [x] 說明手機 YouTube App 原生「分享」選單直接發送連結至後端 (`/api/share`) 的設定步驟並寫入 `report.md`
+- [x] 在背景啟動 `share_bridge_server.py` (Port 8000) 供手機與 M5Stack CoreS3 即時連線測試並記錄至 `report.md`
+- [x] 診斷並修復 `MJlR58_P9gE` 影片抓取逐字稿時的 `403 Client Error: Forbidden` 問題（加入備援擷取機制與影片資訊回退）並寫入 `report.md`
+- [x] 排查手機 HTTP Shortcuts 連線失敗 (`failed to connect to /192.168.0.107 (port 80)`) 原因並寫入 `report.md`
+- [x] 排查 `192.168.0.107:8000` 區網連線逾時原因（Wi-Fi AP 隔離 / macOS 區域網路權限）並提供 `ngrok` 外部通道方案與記錄至 `report.md`
+- [x] 在切換至 2.4G Wi-Fi 後確認最新區網 IP、重新啟動 `share_bridge_server.py` 並寫入 `report.md`
+- [x] 解決 Arduino IDE 編譯 `M5CoreS3.h: No such file or directory` 錯誤（檢查已安裝的 M5Unified/M5CoreS3 函式庫並更新 `.ino` 程式碼）並寫入 `report.md`
+- [x] 建立小智 AI 擴充 MCP 接入點說明與設定教學（透過 `mcp_pipe.py` / `mcp_config.json` 掛載 `youtube_server.py` 內含的所有食譜 MCP 工具）並寫入 `report.md`
+- [x] 啟動 `share_bridge_server.py` 與 `youtube_server.py` MCP 伺服器並將執行結果寫入 `report.md`
+- [ ] 開啟 YesChef 後台 (`http://192.168.0.105:8000/`) 並確認服務正常運作後寫入 `report.md`
+
+# Todo List - 啟動後台與 ngrok 通道讓手機連線 (2026-12-01)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 啟動 `share_bridge_server.py` (Port 8000) 與確認埠號狀態
+- [x] 啟動 `ngrok http 8000` 建立公開 HTTPS 通道供手機連線
+- [x] 取得公開 `https://.../api/share` 網址並將執行結果寫入 `report.md`
+
+# Todo List - 整理目前軟體執行操作流程 SOP (2026-12-01)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 彙整「事前準備啟動」與「三步驟實際執行操作流程」並寫入 `report.md`
+- [x] 驗證手機透過 ngrok 分享影片 `QDVG8ihIo6Q` 狀態與字幕可用性，並引導下一步串接操作與記錄至 `report.md`
+- [x] 在專案內直接內建小智 AI 專用的 `mcp_pipe.py`（支援 `.env` 設定 `MCP_ENDPOINT` 一鍵連線至小智雲端）並將執行結果寫入 `report.md`
+- [x] 在背景啟動 `mcp_pipe.py` 連線至小智 AI 雲端 MCP 接入點並寫入 `report.md`
+
+
+# Todo List - 展示 Codebase 架構與核心學習重點 (2026-12-01)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 完整檢視專案所有模組（`youtube_server.py`, `share_bridge_server.py`, `recipe_state.py`, `mcp_pipe.py`, `m5stack_cores3/cores3_yeschef.ino`, `simulate_flow.py`, `test_server.py`）
+- [x] 建立互動式架構與狀態流轉展示元件 (`yeschef_showcase.html`)
+- [x] 彙整 Codebase 架構導覽與 7 大軟體/硬體整合學習重點，並將結果寫入 `report.md`
+
+
+# Todo List - 說明時間軸片段搜尋 (`query_active_recipe_step`) 提問方式與回傳格式 (2026-12-01)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢視目前 `active_recipe.json` 實際串接影片並實測 `query_active_recipe_step` 回傳資料結構
+- [x] 整理「使用者口語問法」、「MCP 工具 JSON 回傳結構（命中視窗 vs. 全文兜底）」與「小智 AI 最終回覆」，並寫入 `report.md`
+
+
+# Todo List - 設計「從小智/後端回傳手機並驅動影片跳至指定時間軸片段」架構方案 (2026-12-01)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 分析 iOS / Android 手機端控制 YouTube 影片跳轉時間軸 (`seekTo`) 的技術限制與三種可行架構
+- [x] 結合現有 YesChef 跨程序架構（`youtube_server.py` ⇄ `share_bridge_server.py` WebSocket）規劃實作藍圖並寫入 `report.md`
