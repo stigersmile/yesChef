@@ -236,9 +236,9 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 1. **`share_bridge_server.py`**：監聽 `http://0.0.0.0:8000` (PID `4995`)
 2. **`mcp_pipe.py`**：已成功連上小智 AI 雲端 MCP 接入點並啟動本地 `youtube_server.py` (PID `5533`)，小智現可使用全部 **7 個 MCP Tools**
 3. **`ngrok http 8000`**：公開 HTTPS 通道已建立：
-   - **📱 手機語音同步播放器（做菜時打開此頁）**：`https://bba5-219-91-53-106.ngrok-free.app/player`
-   - **⚙️ Web 測試控制台**：`https://bba5-219-91-53-106.ngrok-free.app/`
-   - **📤 手機分享捷徑 POST 端點 (`HTTP Shortcuts` / `iOS 捷徑`)**：`https://bba5-219-91-53-106.ngrok-free.app/api/share`
+   - **📱 手機語音同步播放器（做菜時打開此頁）**：`https://e670-219-91-53-106.ngrok-free.app/player`
+   - **⚙️ Web 測試控制台**：`https://e670-219-91-53-106.ngrok-free.app/`
+   - **📤 手機分享捷徑 POST 端點 (`HTTP Shortcuts` / `iOS 捷徑`)**：`https://e670-219-91-53-106.ngrok-free.app/api/share`
 
 
 ---
@@ -260,3 +260,49 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
    - **作者**：`PETER <stigersmile@gmail.com>`
    - **訊息**：`chore: initial commit of YesChef MCP and M5Stack bridge codebase`
    - **變更範圍**：新增 14 個檔案（初始專案架構），共 `+2284` 行。
+
+
+---
+
+# 執行報告 (Report) - 撰寫專案完整技術文件 `TECHNICAL_DOCS.md` (2026-12-03)
+
+## 1. 交付文件內容
+已於專案根目錄建立完整技術文件 `TECHNICAL_DOCS.md`，系統性涵蓋目前 YesChef v1.2 全套軟硬體架構：
+1. **系統概述與 Mermaid 系統拓樸架構圖**：完整描繪手機、ngrok、Starlette 橋接伺服器、Atomic IPC 狀態檔、FastMCP、小智 `mcp_pipe.py` 與 M5Stack CoreS3 的資料與控制流向。
+2. **共享狀態機與跨程序通訊 (`recipe_state.py`)**：包含 Mermaid 狀態轉換圖、`active_recipe.json` 完整 JSON Schema（含 `player_command` 遞增序號）、POSIX 原子寫入原理與 `±2` 句滑動視窗檢索機制。
+3. **HTTP / WebSocket 橋接伺服器規格 (`share_bridge_server.py`)**：完整列出 7 個 HTTP 端點、2 條 WebSocket 通道 (`/api/m5/ws`, `/api/phone/ws`) 訊息格式，以及 `/player` 手機同步播放器的前端相容性與雙重同步設計。
+4. **YouTube MCP Server 規格 (`youtube_server.py`)**：詳述全部 7 個 MCP Tools、2 個 Prompts 與 3 層優雅降級容錯策略。
+5. **小智雲端橋接 (`mcp_pipe.py`) 與 M5Stack CoreS3 韌體 (`cores3_yeschef.ino`)**：記錄 10MB 緩衝區、Exponential Backoff 重連、以及 ESP32-S3 觸控座標與非阻塞輪詢實作。
+6. **環境建置、三常駐服務啟動指令、自動化測試與常見故障排除表**。
+
+
+---
+
+# 執行報告 (Report) - 繪製系統架構圖與端到端時序圖 (2026-12-03)
+
+## 1. 產出項目
+- **互動式視覺架構圖 (`yeschef_architecture_diagram.html`)**：繪製手機端、ngrok、本地主機（`share_bridge_server.py`、`active_recipe.json`、`youtube_server.py`、`mcp_pipe.py`）、小智 AI 雲端與 M5Stack CoreS3 之完整拓樸，並支援點擊切換高亮「① 分享與確認流」、「② 語音問答流」與「③ 語音驅動手機跳段」。
+- **更新 `TECHNICAL_DOCS.md`**：補齊「1.2 端到端互動時序圖 (`sequenceDiagram`)」，使技術文件同時具備 **系統拓樸圖**、**端到端時序圖** 與 **狀態機轉換圖** 三張完整 Mermaid 架構圖。
+
+
+---
+
+# 執行報告 (Report) - 重新啟動 YesChef 後台全套服務 (2026-12-14)
+
+## 1. 服務啟動狀態
+三大常駐服務皆已於背景啟動並驗證連線正常：
+1. **`share_bridge_server.py`**：監聽 `http://0.0.0.0:8000`（PID `10591`）
+2. **`mcp_pipe.py`**：已成功連上小智 AI 雲端 MCP 接入點並拉起本地 `youtube_server.py`（PID `10640`）
+3. **`ngrok http 8000`**：已建立最新公開 HTTPS 通道：
+   - **📱 手機語音同步播放器**：`https://45ff-219-91-53-106.ngrok-free.app/player`
+   - **⚙️ 網頁測試控制台**：`https://45ff-219-91-53-106.ngrok-free.app/`
+   - **📤 手機分享捷徑 POST 端點 (`iOS 捷徑` / `HTTP Shortcuts`)**：`https://45ff-219-91-53-106.ngrok-free.app/api/share`
+
+
+---
+
+# 執行報告 (Report) - 提交技術文件與紀錄至本地 Git (2026-12-14)
+
+## 1. Git 提交內容
+- 納入提交檔案：`TECHNICAL_DOCS.md`（完整技術文件與三張 Mermaid 架構圖）、`todolist.md`、`report.md`。
+- `.env`、`.venv/` 與 `active_recipe.json` 維持由 `.gitignore` 排除，確保機密金鑰不進入版本控制。

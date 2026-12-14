@@ -90,3 +90,31 @@
 - [x] 擴充 `youtube_server.py`：新增 `seek_recipe_video` 與 `control_recipe_video_playback` MCP Tools（支援跳轉指定秒數/`MM:SS`、章節/逐字稿關鍵字、暫停、播放、倒退/快轉）並更新 `yeschef_cooking_assistant_prompt`
 - [x] 補充單元測試（`test_server.py`）驗證時間軸解析與手機跳轉推播（8/8 全數通過）
 - [x] 啟動 `share_bridge_server.py`、`ngrok http 8000` 與 `mcp_pipe.py`，取得最新公開 HTTPS 網址並寫入 `report.md`
+
+
+# Todo List - 撰寫 YesChef 完整技術文件 (2026-12-03)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 撰寫專案完整技術文件 `TECHNICAL_DOCS.md`（涵蓋系統架構、狀態機與資料 Schema、HTTP/WebSocket API、7 個 MCP Tools、小智 Pipe 橋接、M5Stack CoreS3 韌體、測試與故障排除）
+- [x] 將執行結果寫入 `report.md`
+
+
+# Todo List - 繪製 YesChef 互動式系統架構圖與補齊時序圖 (2026-12-03)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 建立可切換高亮三條核心資料流的互動式 SVG 系統架構圖 (`yeschef_architecture_diagram.html`)
+- [x] 於 `TECHNICAL_DOCS.md` 補齊端到端互動時序圖 (`sequenceDiagram`)，並將結果寫入 `report.md`
+
+
+# Todo List - 重新啟動 YesChef 後台全套服務 (2026-12-14)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 啟動 `share_bridge_server.py` (Port 8000)、`ngrok http 8000` 與小智 `mcp_pipe.py`
+- [x] 驗證服務在線並取得最新公開 HTTPS 網址寫入 `report.md`
+
+
+# Todo List - 將最新文件與紀錄提交至本地 Git (2026-12-14)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查 `git status` 確認變更檔案（`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`）
+- [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
