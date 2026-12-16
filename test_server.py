@@ -8,6 +8,7 @@ from starlette.testclient import TestClient
 
 import recipe_state
 import share_bridge_server
+import video_library
 import youtube_server
 
 
@@ -15,10 +16,13 @@ class TestYouTubeMCPServer(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.state_file = os.path.join(self.temp_dir.name, "test_active_recipe.json")
+        self.library_db = os.path.join(self.temp_dir.name, "test_video_library.db")
         os.environ["YESCHEF_STATE_FILE"] = self.state_file
+        os.environ["YESCHEF_LIBRARY_DB"] = self.library_db
 
     def tearDown(self):
         os.environ.pop("YESCHEF_STATE_FILE", None)
+        os.environ.pop("YESCHEF_LIBRARY_DB", None)
         self.temp_dir.cleanup()
 
     def test_extract_video_id(self):
@@ -227,6 +231,8 @@ class TestYouTubeMCPServer(unittest.TestCase):
             self.assertIn("query_active_recipe_step", tool_names)
             self.assertIn("seek_recipe_video", tool_names)
             self.assertIn("control_recipe_video_playback", tool_names)
+            self.assertIn("list_saved_recipes", tool_names)
+            self.assertIn("connect_saved_recipe", tool_names)
 
             prompts = await youtube_server.mcp.list_prompts()
             prompt_names = [p.name for p in prompts]
@@ -234,6 +240,145 @@ class TestYouTubeMCPServer(unittest.TestCase):
             self.assertIn("yeschef_cooking_assistant_prompt", prompt_names)
 
         asyncio.run(_verify())
+
+    @patch("video_library.YouTubeTranscriptApi")
+    def test_probe_video_subtitles(self, mock_api_cls):
+        manual_track = MagicMock(language_code="zh-TW", is_generated=False)
+        auto_track = MagicMock(language_code="en", is_generated=True)
+
+        mock_api = MagicMock()
+        mock_api_cls.return_value = mock_api
+
+        mock_api.list.return_value = [manual_track, auto_track]
+        res_manual = video_library.probe_video_subtitles("dQw4w9WgXcQ")
+        self.assertTrue(res_manual["has_subtitles"])
+        self.assertEqual(res_manual["subtitle_type"], "manual")
+        self.assertEqual(res_manual["subtitle_languages"], ["zh-TW", "en"])
+
+        mock_api.list.return_value = [auto_track]
+        res_auto = video_library.probe_video_subtitles("dQw4w9WgXcQ")
+        self.assertTrue(res_auto["has_subtitles"])
+        self.assertEqual(res_auto["subtitle_type"], "auto")
+        self.assertEqual(res_auto["subtitle_languages"], ["en"])
+
+        mock_api.list.side_effect = RuntimeError("TranscriptsDisabled")
+        res_none = video_library.probe_video_subtitles("dQw4w9WgXcQ")
+        self.assertFalse(res_none["has_subtitles"])
+        self.assertEqual(res_none["subtitle_type"], "none")
+
+    @patch("video_library.probe_video_subtitles")
+    @patch("video_library.resolve_video_metadata")
+    def test_library_crud_api_and_connect(self, mock_resolve_meta, mock_probe_subs):
+        mock_resolve_meta.side_effect = [
+            {
+                "title": "香煎雞腿排教學",
+                "channel": "HomeChef",
+                "description": "雞腿排去骨後乾煎。",
+                "published_at": "2026-01-01T00:00:00Z",
+                "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            },
+            {
+                "title": "純音樂舒芙蕾 ASMR",
+                "channel": "SweetLab",
+                "description": "",
+                "published_at": "2026-01-02T00:00:00Z",
+                "thumbnail_url": "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg",
+            },
+        ]
+        mock_probe_subs.side_effect = [
+            {
+                "has_subtitles": True,
+                "subtitle_type": "manual",
+                "subtitle_languages": ["zh-TW"],
+                "error": None,
+            },
+            {
+                "has_subtitles": False,
+                "subtitle_type": "none",
+                "subtitle_languages": [],
+                "error": "No transcript",
+            },
+        ]
+
+        client = TestClient(share_bridge_server.app)
+
+        # Page /library renders
+        page_resp = client.get("/library")
+        self.assertEqual(page_resp.status_code, 200)
+        self.assertIn("YouTube 食譜影片資料庫", page_resp.text)
+
+        # Add two videos
+        r1 = client.post(
+            "/api/library",
+            json={"url": "https://youtu.be/dQw4w9WgXcQ", "category": "肉類料理", "notes": "酥脆多汁"},
+        )
+        self.assertEqual(r1.status_code, 201)
+        v1 = r1.json()["video"]
+        self.assertTrue(v1["has_subtitles"])
+        self.assertEqual(v1["subtitle_type"], "manual")
+        self.assertEqual(v1["category"], "肉類料理")
+
+        r2 = client.post(
+            "/api/library",
+            json={"url": "https://www.youtube.com/watch?v=abcdefghijk", "category": "甜點烘焙"},
+        )
+        self.assertEqual(r2.status_code, 201)
+        v2 = r2.json()["video"]
+        self.assertFalse(v2["has_subtitles"])
+        self.assertEqual(v2["subtitle_type"], "none")
+
+        # Filter by subtitle status
+        list_with_sub = client.get("/api/library?subtitle=with_subtitles").json()
+        self.assertEqual(list_with_sub["count"], 1)
+        self.assertEqual(list_with_sub["videos"][0]["video_id"], "dQw4w9WgXcQ")
+
+        list_no_sub = client.get("/api/library?subtitle=no_subtitles").json()
+        self.assertEqual(list_no_sub["count"], 1)
+        self.assertEqual(list_no_sub["videos"][0]["video_id"], "abcdefghijk")
+
+        # Filter by category
+        list_cat = client.get("/api/library?category=甜點烘焙").json()
+        self.assertEqual(list_cat["count"], 1)
+        self.assertEqual(list_cat["videos"][0]["title"], "純音樂舒芙蕾 ASMR")
+
+        # Update category
+        patch_resp = client.patch("/api/library/abcdefghijk", json={"category": "快速料理"})
+        self.assertEqual(patch_resp.status_code, 200)
+        self.assertEqual(patch_resp.json()["video"]["category"], "快速料理")
+
+        # Connect via CoreS3 mode (explicit) -> PENDING_CONFIRM
+        conn_core = client.post("/api/library/dQw4w9WgXcQ/connect", json={"mode": "core_s3"})
+        self.assertEqual(conn_core.status_code, 200)
+        self.assertEqual(conn_core.json()["mode"], "core_s3")
+        self.assertEqual(conn_core.json()["status"], "PENDING_CONFIRM")
+        self.assertEqual(client.get("/api/m5/poll").json()["video_id"], "dQw4w9WgXcQ")
+
+        # Connect via default mode (Mode B: direct) -> ACTIVE
+        with patch("youtube_server._fetch_transcript_entries") as mock_tx:
+            mock_tx.return_value = {
+                "language": "繁體中文",
+                "language_code": "zh-TW",
+                "is_generated": False,
+                "snippets": [{"text": "雞腿排抹鹽靜置十分鐘", "start": 15.0, "duration": 4.0}],
+            }
+            conn_direct = client.post("/api/library/dQw4w9WgXcQ/connect")
+            self.assertEqual(conn_direct.status_code, 200)
+            self.assertEqual(conn_direct.json()["mode"], "direct")
+            self.assertEqual(conn_direct.json()["status"], "ACTIVE")
+
+            # MCP tools: list_saved_recipes & connect_saved_recipe
+            mcp_list = json.loads(youtube_server.list_saved_recipes(only_with_subtitles=True))
+            self.assertEqual(mcp_list["count"], 1)
+            self.assertEqual(mcp_list["videos"][0]["video_id"], "dQw4w9WgXcQ")
+
+            mcp_conn = json.loads(youtube_server.connect_saved_recipe("香煎雞腿排"))
+            self.assertEqual(mcp_conn["status"], "ACTIVE")
+            self.assertIn("雞腿排抹鹽靜置十分鐘", mcp_conn["timestamped_transcript"])
+
+        # Delete video
+        del_resp = client.delete("/api/library/abcdefghijk")
+        self.assertEqual(del_resp.status_code, 200)
+        self.assertEqual(client.get("/api/library").json()["stats"]["total"], 1)
 
 
 if __name__ == "__main__":

@@ -306,3 +306,113 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 ## 1. Git 提交內容
 - 納入提交檔案：`TECHNICAL_DOCS.md`（完整技術文件與三張 Mermaid 架構圖）、`todolist.md`、`report.md`。
 - `.env`、`.venv/` 與 `active_recipe.json` 維持由 `.gitignore` 排除，確保機密金鑰不進入版本控制。
+
+
+---
+
+# 執行報告 (Report) - 啟動 YesChef 全套後台程式 (2026-12-16)
+
+## 1. 服務啟動狀態
+三大常駐服務皆已於背景啟動並驗證連線正常：
+1. **`share_bridge_server.py`**：監聽 `http://0.0.0.0:8000`（PID `5829`）
+2. **`mcp_pipe.py`**：已成功連上小智 AI 雲端 MCP 接入點並啟動本地 `youtube_server.py`（PID `6015`）
+3. **`ngrok http 8000`**：已建立最新公開 HTTPS 通道：
+   - **📱 手機語音同步播放器**：`https://6c90-219-91-53-106.ngrok-free.app/player`
+   - **⚙️ 網頁測試控制台**：`https://6c90-219-91-53-106.ngrok-free.app/`
+   - **📤 手機分享捷徑 POST 端點 (`iOS 捷徑` / `HTTP Shortcuts`)**：`https://6c90-219-91-53-106.ngrok-free.app/api/share`
+
+
+---
+
+# 執行報告 (Report) - 查詢 Git 版本紀錄 (2026-12-16)
+
+## 1. Git 狀態總覽
+- **目前分支**：`main`（無其他分支、無標籤 Tag）
+- **總提交數**：4 筆 Commit（作者皆為 `PETER`）
+- **工作區未提交變更**：`todolist.md`、`report.md`（今日啟動服務與本次查詢紀錄）
+
+## 2. 完整 Commit 歷史
+1. `963963f` (`2026-12-14 10:45:26`) — `docs: add TECHNICAL_DOCS.md with architecture diagrams and update logs`（3 檔，+404 / -3）
+2. `049f503` (`2026-12-03 10:43:23`) — `docs: record mobile player feature, ngrok URLs, and git setup in report`（2 檔，+69）
+3. `d7c0672` (`2026-12-03 10:35:40`) — `feat: add mobile WebSocket video player and voice timestamp seek MCP tools`（4 檔，+885 / -8）
+4. `ba28f20` (`2026-12-03 10:31:46`) — `chore: initial commit of YesChef MCP and M5Stack bridge codebase`（14 檔，+2284）
+
+
+---
+
+# 執行報告 (Report) - YesChef 系統整體運作流程說明 (2026-12-16)
+
+## 1. 五階段完整運作流程總覽
+- **階段 0（啟動背景服務）**：電腦同時啟動 `share_bridge_server.py` (Port 8000)、`ngrok` (HTTPS/WSS 外網通道) 與 `mcp_pipe.py`（拉起 `youtube_server.py` 並連上小智 AI 雲端 `wss://`）。
+- **階段 1（手機分享影片 → `PENDING_CONFIRM`）**：手機 YouTube App 透過捷徑 `POST /api/share`，後端抽出 Video ID 與標題（API 或 oEmbed），原子寫入 `active_recipe.json`，同時推播給 M5Stack CoreS3 與手機 `/player`。
+- **階段 2（確認串接與抓逐字稿 → `ACTIVE`）**：透過 CoreS3 觸控 `[YES]` 或對小智語音確認，觸發 `confirm_recipe_connection(True)` 抓取帶 `[MM:SS]` 時間軸逐字稿（無字幕自動降級抓影片資訊欄 `description`），寫入 `active_recipe.json`。
+- **階段 3（語音料理問答）**：對小智提問食材或步驟，小智雲端透過 `mcp_pipe.py` 呼叫 `query_active_recipe_step`，以 `±2` 句滑動視窗（或全文兜底）回傳帶時間軸的答案並語音播報。
+- **階段 4（語音驅動手機跳轉片段）**：對小智說「跳到某一段 / 暫停 / 倒退 10 秒」，呼叫 `seek_recipe_video` 或 `control_recipe_video_playback`，更新 `player_command.seq` 並 POST 本機 `/api/phone/control`，經 WebSocket `<50ms` 推播給手機 `/player` 執行 `player.seekTo()`。
+
+
+---
+
+## 執行報告 - 新增 YouTube 食譜影片資料庫與分類/字幕標示功能 (2026-12-16)
+
+### 1. 完成項目摘要
+在不影響既有手機 `POST /api/share` → M5Stack CoreS3 串接流程的前提下，新增完整的 **YouTube 食譜影片資料庫 (SQLite)**、**自動字幕偵測標示**、**分類篩選與網頁管理介面 (`/library`)**，以及 **小智 AI MCP 工具**：
+
+1. **SQLite 影片資料庫模組 (`video_library.py`)**：
+   - 使用 Python 內建 `sqlite3`（預設儲存於 `video_library.db`，可透過 `YESCHEF_LIBRARY_DB` 環境變數覆寫）。
+   - `probe_video_subtitles(video_id)`：自動透過 `youtube-transcript-api` 偵測影片字幕狀態，區分 `manual`（人工字幕）、`auto`（自動生成字幕）與 `none`（無字幕），並記錄可用語言代碼清單。
+   - `add_or_update_video(...)`：存入影片時自動擷取標題、頻道、縮圖、資訊欄說明（並標示 `has_description_recipe`），指定料理分類與備註。
+   - `list_videos(...)`、`update_video(...)`、`refresh_video_subtitles(...)`、`delete_video(...)`、`find_video(...)`：支援依分類、字幕狀態（`with_subtitles` / `manual_only` / `auto_only` / `no_subtitles`）及關鍵字搜尋。
+
+2. **HTTP REST API 與網頁資料庫控制台 (`share_bridge_server.py`)**：
+   - 新增路由：`GET /library`、`GET /api/library`、`POST /api/library`、`PATCH /api/library/{video_id}`、`DELETE /api/library/{video_id}`、`POST /api/library/{video_id}/check-subtitles`、`POST /api/library/{video_id}/connect`。
+   - `/api/library/{video_id}/connect` 支援兩種串接模式：
+     - `mode="core_s3"`（預設）：寫入 `PENDING_CONFIRM` 並推播給 M5Stack CoreS3 詢問確認（與既有手機分享流程完全一致）。
+     - `mode="direct"`：直接載入逐字稿並切換至 `ACTIVE` 狀態，同步推播至 CoreS3 與手機 `/player`。
+   - 於 `/` 首頁加入 `/library` 入口連結。
+
+3. **小智 MCP 工具擴充 (`youtube_server.py`)**：
+   - `list_saved_recipes(category="", only_with_subtitles=False)`：查詢資料庫內預存食譜與字幕標示。
+   - `connect_saved_recipe(video_id_or_title)`：依 ID 或標題關鍵字從資料庫直接串接食譜。
+
+### 2. 驗證結果
+- 執行指令：`.venv/bin/python -m unittest test_server.py -v`
+- 結果：**10 項測試全數通過 (`Ran 10 tests in 0.050s - OK`)**，涵蓋 `test_probe_video_subtitles`、`test_library_crud_api_and_connect`、`test_mcp_registration` 及既有 `test_mobile_share_m5_confirm_and_mcp_chat_flow` 等全部既有測試。
+
+### 3. 模式 B 預設調整補充 (2026-12-16)
+- 依使用者選擇「模式 B」，將 `share_bridge_server.py` 中 `POST /api/library/{video_id}/connect` 的預設 `mode` 調整為 `"direct"`（不經 CoreS3 二次確認，直接載入逐字稿進入 `ACTIVE` 並同步推播至 CoreS3 與 `/player`），同時於 `/library` 卡片介面將「⚡ 直接串接」設為第一順位主按鈕（仍保留「📺 傳送 CoreS3」按鈕）。
+- 重新執行 `.venv/bin/python -m unittest test_server.py -v`：10 項測試全數通過 (`OK`)。
+
+
+---
+
+# 執行報告 (Report) - 確認 YesChef 後台全套服務穩定運行中 (2026-12-16 10:23)
+
+## 1. 服務健康檢查結果
+經實際程序與端點驗證，三大常駐服務皆持續在線運作中（無須重啟、手機捷徑網址維持不變）：
+1. **`share_bridge_server.py`**：PID `5829`，監聽 `http://0.0.0.0:8000`，`/player` 實測回傳 `HTTP 200 OK`
+2. **`ngrok http 8000`**：PID `6002`，公開通道 `https://6c90-219-91-53-106.ngrok-free.app` 正常轉發至 `localhost:8000`
+3. **`mcp_pipe.py`**：PID `6014`，持續與小智 AI 雲端 MCP 接入點保持連線
+
+
+---
+
+# 執行報告 (Report) - 關閉所有舊程序並重新啟動 YesChef 全套服務 (2026-12-16 10:30)
+
+## 1. 關閉與重啟結果
+- 已清除所有先前運行的 `share_bridge_server.py`、`ngrok`、`mcp_pipe.py` 與 `youtube_server.py` 舊程序（確認 `ALL_STOPPED`）。
+- 已重新啟動三大常駐服務並確認皆連線正常：
+  1. **`share_bridge_server.py`**：PID `11721`，監聽 `http://0.0.0.0:8000`
+  2. **`mcp_pipe.py`**：已成功連上小智 AI 雲端 MCP 接入點並拉起本地 `youtube_server.py`（PID `11765`）
+  3. **`ngrok http 8000`**：已配發最新公開 HTTPS 網址：
+     - **📱 手機語音同步播放器**：`https://665a-219-91-53-106.ngrok-free.app/player`
+     - **⚙️ 網頁測試控制台**：`https://665a-219-91-53-106.ngrok-free.app/`
+     - **📤 手機分享捷徑 POST 端點 (`iOS 捷徑` / `HTTP Shortcuts`)**：`https://665a-219-91-53-106.ngrok-free.app/api/share`
+
+
+---
+
+# 執行報告 (Report) - 提交影片庫 (`video_library.py`) 與最新變更至本地 Git (2026-12-16 12:09)
+
+## 1. Git 提交內容
+- 更新 `.gitignore`，排除執行期 SQLite 資料庫檔案（`video_library.db`、`*.db` 等），比照 `active_recipe.json` 避免將動態資料檔寫入版控。
+- 納入提交檔案：`video_library.py`（新增）、`share_bridge_server.py`、`youtube_server.py`、`test_server.py`、`.gitignore`、`todolist.md`、`report.md`。

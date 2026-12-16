@@ -13,6 +13,11 @@ __pycache__/
 # Runtime state & temporary atomic files
 active_recipe.json
 .active_recipe_*.json
+video_library.db
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.log
 
 # macOS & IDE

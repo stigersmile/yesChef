@@ -15,6 +15,7 @@ except ImportError:
 from youtube_transcript_api import YouTubeTranscriptApi
 
 import recipe_state
+import video_library
 
 # Load environment variables from .env file
 load_dotenv()
@@ -855,6 +856,84 @@ def control_recipe_video_playback(command: str = "pause", seconds_offset: int = 
         ensure_ascii=False,
         indent=2,
     )
+
+
+@mcp.tool()
+def list_saved_recipes(category: str = "", only_with_subtitles: bool = False) -> str:
+    """
+    [YesChef 食譜資料庫查詢] 列出已預先存入資料庫的 YouTube 食譜影片，
+    包含分類與是否有字幕標示（人工字幕 / 自動字幕 / 無字幕）。
+
+    Args:
+        category: 篩選特定分類（例如「家常菜」、「甜點烘焙」），留空表示全部。
+        only_with_subtitles: 若為 True，只列出確定有字幕的影片。
+
+    Returns:
+        JSON string containing saved recipe videos, categories, and subtitle stats.
+    """
+    subtitle_filter = "with_subtitles" if only_with_subtitles else None
+    data = video_library.list_videos(
+        category=category or None,
+        subtitle_filter=subtitle_filter,
+    )
+    compact_videos = [
+        {
+            "video_id": v["video_id"],
+            "title": v["title"],
+            "channel": v["channel"],
+            "category": v["category"],
+            "has_subtitles": v["has_subtitles"],
+            "subtitle_type": v["subtitle_type"],
+            "subtitle_languages": v["subtitle_languages"],
+            "has_description_recipe": v["has_description_recipe"],
+            "notes": v["notes"],
+        }
+        for v in data["videos"]
+    ]
+    return json.dumps(
+        {
+            "count": data["count"],
+            "stats": data["stats"],
+            "categories": data["categories"],
+            "videos": compact_videos,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+@mcp.tool()
+def connect_saved_recipe(video_id_or_title: str) -> str:
+    """
+    [YesChef 食譜資料庫一鍵串接] 根據影片 ID 或標題關鍵字從資料庫選取影片並直接串接，
+    自動載入逐字稿進入 ACTIVE 狀態，之後即可透過 query_active_recipe_step 問答。
+
+    Args:
+        video_id_or_title: 資料庫中的 YouTube 11 碼影片 ID 或標題關鍵字。
+
+    Returns:
+        JSON string containing the active recipe status and transcript data.
+    """
+    target = video_library.find_video(video_id_or_title)
+    if not target:
+        return json.dumps(
+            {
+                "ok": False,
+                "error": f"資料庫中找不到符合「{video_id_or_title}」的食譜影片。可先呼叫 list_saved_recipes 查看清單。",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+    recipe_state.set_pending_recipe(
+        video_id=target["video_id"],
+        url=target["url"],
+        title=target["title"],
+        channel=target["channel"],
+        published_at=target["published_at"],
+        description=target["description"],
+    )
+    return confirm_recipe_connection(accept=True)
 
 
 @mcp.prompt()

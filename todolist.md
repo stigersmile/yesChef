@@ -118,3 +118,58 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 檢查 `git status` 確認變更檔案（`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`）
 - [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
+
+
+# Todo List - 啟動 YesChef 全套後台程式 (2026-12-16)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 啟動 `share_bridge_server.py` (Port 8000)、`ngrok http 8000` 與小智 `mcp_pipe.py`
+- [x] 驗證服務在線並取得最新公開 HTTPS 網址寫入 `report.md`
+
+
+# Todo List - 查詢 Git 版本紀錄 (2026-12-16)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 查詢專案 Git commit 歷史、分支、標籤與工作區狀態
+- [x] 將查詢結果寫入 `report.md` 並回覆使用者
+
+
+# Todo List - 說明 YesChef 系統整體運作流程 (2026-12-16)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 統整從「背景服務啟動 → 手機分享 → 確認串接 → 語音問答 → 驅動手機跳段播放」的五階段完整端到端運作流程
+- [x] 將流程整理寫入 `report.md` 並回覆使用者
+
+
+
+# Todo List - 新增 YouTube 食譜影片資料庫與分類/字幕標示功能 (2026-12-16)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 建立 SQLite 影片資料庫模組 (`video_library.py`)，支援預存影片、分類管理與自動字幕偵測標示
+- [x] 於 `share_bridge_server.py` 新增 `/api/library` REST API 與 `/library` 網頁管理介面（含一鍵傳送 CoreS3 / 直接串接）
+- [x] 於 `youtube_server.py` 新增小智 MCP 資料庫查詢與串接工具 (`list_saved_recipes`, `connect_saved_recipe`)
+- [x] 於 `test_server.py` 新增單元測試並執行驗證
+- [x] 將執行結果寫入 `report.md` 與 `walkthrough.md`
+
+- [x] 依使用者選擇切換為**模式 B**：將 `/api/library/{video_id}/connect` 與 `/library` 介面預設串接行為調整為 `direct`（直接載入逐字稿進入 `ACTIVE`，同時保留 `core_s3` 選項）並通過單元測試
+
+
+# Todo List - 運作 YesChef 後台全套服務 (2026-12-16 10:23)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 確認 `share_bridge_server.py` (Port 8000)、`ngrok http 8000` 與小智 `mcp_pipe.py` 三大程序皆已穩定運行中
+- [x] 驗證 `/player` 回應 `HTTP 200` 與 `ngrok` 公開通道網址並寫入 `report.md`
+
+
+# Todo List - 關閉所有 YesChef 舊程序並重新啟動全套服務 (2026-12-16 10:29)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 關閉所有既有 `share_bridge_server.py`、`ngrok`、`mcp_pipe.py` 與 `youtube_server.py` 程序
+- [x] 重新啟動三套常駐服務並驗證連線與最新 `ngrok` 公開網址，寫入 `report.md`
+
+
+# Todo List - 將影片庫功能與最新變更提交至本地 Git (2026-12-16 12:09)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查 `git status` 與 `git diff`，並於 `.gitignore` 排除執行期 SQLite 檔案 (`video_library.db` / `*.db`)
+- [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`

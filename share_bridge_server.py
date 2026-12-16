@@ -13,6 +13,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import recipe_state
+import video_library
 import youtube_server
 
 # Active M5Stack CoreS3 WebSocket clients for instant push notifications
@@ -792,6 +793,479 @@ async def handle_player_page(request: Request) -> HTMLResponse:
     return HTMLResponse(html)
 
 
+async def handle_library_list(request: Request) -> JSONResponse:
+    """List saved YouTube recipe videos with optional category, subtitle, and search filters."""
+    category = request.query_params.get("category")
+    subtitle_filter = request.query_params.get("subtitle")
+    search = request.query_params.get("q")
+    data = video_library.list_videos(
+        category=category,
+        subtitle_filter=subtitle_filter,
+        search=search,
+    )
+    return JSONResponse({"ok": True, **data})
+
+
+async def handle_library_add(request: Request) -> JSONResponse:
+    """Save a YouTube video into the library, classify it, and probe subtitle availability."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body."}, status_code=400)
+
+    url_or_id = str(body.get("url") or body.get("video_id") or "").strip()
+    category = str(body.get("category") or "未分類").strip() or "未分類"
+    notes = str(body.get("notes") or "").strip()
+    title = str(body.get("title") or "").strip()
+    check_subtitles = bool(body.get("check_subtitles", True))
+
+    if not url_or_id:
+        return JSONResponse(
+            {"ok": False, "error": "請提供 YouTube 影片網址或 ID (url / video_id)。"},
+            status_code=400,
+        )
+
+    try:
+        video = video_library.add_or_update_video(
+            url_or_id=url_or_id,
+            category=category,
+            notes=notes,
+            title=title,
+            check_subtitles=check_subtitles,
+        )
+        return JSONResponse({"ok": True, "video": video}, status_code=201)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": f"儲存影片失敗: {exc}"}, status_code=500)
+
+
+async def handle_library_update(request: Request) -> JSONResponse:
+    """Update a saved video's category or notes."""
+    video_id = request.path_params["video_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body."}, status_code=400)
+
+    category = body.get("category")
+    notes = body.get("notes")
+    updated = video_library.update_video(
+        video_id,
+        category=str(category) if category is not None else None,
+        notes=str(notes) if notes is not None else None,
+    )
+    if not updated:
+        return JSONResponse({"ok": False, "error": "找不到該影片。"}, status_code=404)
+    return JSONResponse({"ok": True, "video": updated})
+
+
+async def handle_library_check_subtitles(request: Request) -> JSONResponse:
+    """Re-probe subtitle availability for a saved video."""
+    video_id = request.path_params["video_id"]
+    updated = video_library.refresh_video_subtitles(video_id)
+    if not updated:
+        return JSONResponse({"ok": False, "error": "找不到該影片。"}, status_code=404)
+    return JSONResponse({"ok": True, "video": updated})
+
+
+async def handle_library_delete(request: Request) -> JSONResponse:
+    """Delete a video from the library."""
+    video_id = request.path_params["video_id"]
+    deleted = video_library.delete_video(video_id)
+    if not deleted:
+        return JSONResponse({"ok": False, "error": "找不到該影片。"}, status_code=404)
+    return JSONResponse({"ok": True, "video_id": video_id})
+
+
+async def handle_library_connect(request: Request) -> JSONResponse:
+    """
+    Select a video from the saved library and connect it.
+    mode='direct' (default, Mode B): immediately loads transcript and sets ACTIVE.
+    mode='core_s3': sets PENDING_CONFIRM and notifies M5Stack CoreS3.
+    """
+    video_id = request.path_params["video_id"]
+    video = video_library.get_video(video_id)
+    if not video:
+        return JSONResponse({"ok": False, "error": "找不到該影片。"}, status_code=404)
+
+    mode = "direct"
+    try:
+        raw_body = (await request.body()).decode("utf-8", errors="ignore").strip()
+        if raw_body:
+            body = json.loads(raw_body)
+            if body.get("mode") in ("core_s3", "direct"):
+                mode = body["mode"]
+    except Exception:
+        pass
+
+    state = recipe_state.set_pending_recipe(
+        video_id=video["video_id"],
+        url=video["url"],
+        title=video["title"],
+        channel=video["channel"],
+        published_at=video["published_at"],
+        description=video["description"],
+    )
+
+    if mode == "direct":
+        res_str = youtube_server.confirm_recipe_connection(accept=True)
+        res_data = json.loads(res_str)
+        current_state = recipe_state.load_recipe_state()
+        event_name = "recipe_connected" if current_state.get("status") == "ACTIVE" else "recipe_cancelled"
+        await broadcast_to_m5(event_name, current_state)
+        await broadcast_to_phones(
+            {
+                "event": "state_sync",
+                **_build_phone_state_payload(current_state),
+            }
+        )
+        status_code = 200 if "error" not in res_data else 400
+        return JSONResponse(
+            {
+                "ok": "error" not in res_data,
+                "mode": "direct",
+                **res_data,
+            },
+            status_code=status_code,
+        )
+
+    await broadcast_to_m5("ask_confirm", state)
+    await broadcast_to_phones(
+        {
+            "event": "state_sync",
+            **_build_phone_state_payload(state),
+        }
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "mode": "core_s3",
+            "status": state["status"],
+            "video_id": state["video_id"],
+            "title": state["title"],
+            "m5_prompt": state["prompt_message"],
+            "connected_m5_devices": len(connected_m5_clients),
+            "connected_phone_players": len(connected_phone_clients),
+        }
+    )
+
+
+async def handle_library_page(request: Request) -> HTMLResponse:
+    """Web UI for managing the saved YouTube recipe library, categories, subtitle status, and connecting videos."""
+    html = """<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>YesChef — YouTube 食譜影片資料庫</title>
+  <style>
+    :root { --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0; --primary: #2563eb; --accent: #ef4444; --green: #10b981; --amber: #f59e0b; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 960px; margin: 0 auto; padding: 16px; background: var(--bg); color: var(--text); }
+    .nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .nav a { text-decoration: none; padding: 8px 14px; border-radius: 8px; background: #e2e8f0; color: var(--text); font-weight: 600; font-size: 0.9rem; }
+    .nav a.active { background: var(--primary); color: #fff; }
+    .card { background: var(--card); border-radius: 12px; padding: 18px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid var(--border); }
+    h1 { font-size: 1.3rem; margin: 0 0 8px 0; }
+    h2 { font-size: 1.05rem; margin: 0 0 12px 0; }
+    .form-grid { display: grid; grid-template-columns: 1fr 180px; gap: 10px; }
+    @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+    input[type="text"], select { width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 0.95rem; background: #fff; }
+    button { padding: 9px 14px; border: none; border-radius: 8px; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-core { background: var(--accent); color: #fff; }
+    .btn-direct { background: var(--green); color: #fff; }
+    .btn-ghost { background: #f1f5f9; color: var(--text); }
+    .btn-danger { background: #fee2e2; color: #b91c1c; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .pill { padding: 6px 12px; border-radius: 999px; background: #f1f5f9; color: var(--text); font-size: 0.85rem; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
+    .pill.active { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
+    .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+    .video-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+    .thumb { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #0f172a; }
+    .video-body { padding: 14px; flex: 1; display: flex; flex-direction: column; gap: 8px; }
+    .video-title { font-weight: 700; font-size: 0.98rem; line-height: 1.35; }
+    .video-title a { color: inherit; text-decoration: none; }
+    .video-title a:hover { text-decoration: underline; }
+    .meta { font-size: 0.82rem; color: var(--muted); }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .badge { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 6px; font-size: 0.78rem; font-weight: 600; }
+    .badge-cat { background: #e0e7ff; color: #3730a3; }
+    .badge-manual { background: #dcfce7; color: #166534; }
+    .badge-auto { background: #fef3c7; color: #92400e; }
+    .badge-none { background: #fee2e2; color: #991b1b; }
+    .badge-desc { background: #f1f5f9; color: #334155; }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 8px; border-top: 1px solid #f1f5f9; }
+    .actions button { font-size: 0.8rem; padding: 7px 10px; }
+    .status-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 0.9rem; }
+    .toast { position: fixed; bottom: 18px; right: 18px; background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 0.9rem; display: none; z-index: 50; box-shadow: 0 8px 20px rgba(0,0,0,0.2); }
+  </style>
+</head>
+<body>
+  <div class="nav">
+    <a href="/">🏠 控制台</a>
+    <a href="/library" class="active">📚 YouTube 影片資料庫</a>
+    <a href="/player">📱 手機同步播放器</a>
+  </div>
+
+  <div class="card status-bar" id="activeStatus">
+    <span>目前串接狀態：讀取中...</span>
+  </div>
+
+  <div class="card">
+    <h2>➕ 預先存入 YouTube 食譜影片（自動偵測字幕）</h2>
+    <div class="form-grid" style="margin-bottom: 10px;">
+      <input id="newUrl" type="text" placeholder="貼上 YouTube 連結或 11 碼影片 ID..." />
+      <select id="newCategory">
+        <option value="家常菜">家常菜</option>
+        <option value="肉類料理">肉類料理</option>
+        <option value="海鮮料理">海鮮料理</option>
+        <option value="湯品">湯品</option>
+        <option value="麵飯主食">麵飯主食</option>
+        <option value="甜點烘焙">甜點烘焙</option>
+        <option value="異國料理">異國料理</option>
+        <option value="快速料理">快速料理</option>
+        <option value="未分類">未分類</option>
+        <option value="__custom__">＋ 自訂分類...</option>
+      </select>
+    </div>
+    <div class="form-grid" style="margin-bottom: 10px;">
+      <input id="newNotes" type="text" placeholder="備註（選填，例如：免烤箱、20 分鐘上桌）" />
+      <input id="customCategory" type="text" placeholder="輸入自訂分類名稱" style="display:none;" />
+    </div>
+    <button class="btn-primary" id="addBtn" onclick="addVideo()">存入資料庫並檢查字幕</button>
+  </div>
+
+  <div class="card">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+      <h2 style="margin:0;">📂 影片清單與篩選 <span id="statsLabel" style="font-size:0.85rem;color:var(--muted);font-weight:500;"></span></h2>
+      <input id="searchInput" type="text" placeholder="搜尋標題、頻道、備註..." style="max-width:240px;" oninput="debouncedLoad()" />
+    </div>
+    <div class="filters" id="categoryFilters"></div>
+    <div class="filters">
+      <span style="font-size:0.85rem;color:var(--muted);font-weight:600;">字幕狀態：</span>
+      <span class="pill active" data-sub="all" onclick="setSubFilter('all', this)">全部</span>
+      <span class="pill" data-sub="with_subtitles" onclick="setSubFilter('with_subtitles', this)">✅ 有字幕</span>
+      <span class="pill" data-sub="manual_only" onclick="setSubFilter('manual_only', this)">🧑 人工字幕</span>
+      <span class="pill" data-sub="auto_only" onclick="setSubFilter('auto_only', this)">🤖 自動字幕</span>
+      <span class="pill" data-sub="no_subtitles" onclick="setSubFilter('no_subtitles', this)">❌ 無字幕</span>
+    </div>
+    <div class="video-grid" id="videoGrid">讀取中...</div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const baseHeaders = {'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true'};
+    let currentCategory = 'all';
+    let currentSubFilter = 'all';
+    let searchTimer = null;
+
+    document.getElementById('newCategory').addEventListener('change', (e) => {
+      document.getElementById('customCategory').style.display = e.target.value === '__custom__' ? 'block' : 'none';
+    });
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 3200);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+
+    function subtitleBadge(v) {
+      const langs = (v.subtitle_languages || []).slice(0, 3).join(', ');
+      const langTxt = langs ? ` (${escapeHtml(langs)})` : '';
+      if (v.subtitle_type === 'manual') return `<span class="badge badge-manual">✅ 人工字幕${langTxt}</span>`;
+      if (v.subtitle_type === 'auto') return `<span class="badge badge-auto">🤖 自動字幕${langTxt}</span>`;
+      return `<span class="badge badge-none">❌ 無字幕</span>`;
+    }
+
+    function setCatFilter(cat) {
+      currentCategory = cat;
+      loadLibrary();
+    }
+
+    function setSubFilter(sub, el) {
+      currentSubFilter = sub;
+      document.querySelectorAll('[data-sub]').forEach(p => p.classList.remove('active'));
+      if (el) el.classList.add('active');
+      loadLibrary();
+    }
+
+    function debouncedLoad() {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadLibrary, 250);
+    }
+
+    async function refreshActiveStatus() {
+      try {
+        const res = await fetch('/api/m5/poll', {headers: baseHeaders});
+        const data = await res.json();
+        document.getElementById('activeStatus').innerHTML =
+          `<div><b>目前串接狀態：</b> ${escapeHtml(data.status)} — ${escapeHtml(data.title || '尚未選擇食譜')}</div>` +
+          `<div style="font-size:0.82rem;color:var(--muted);">${escapeHtml(data.prompt_message || '')}</div>`;
+      } catch (e) {}
+    }
+
+    async function loadLibrary() {
+      const q = document.getElementById('searchInput').value.trim();
+      const params = new URLSearchParams();
+      if (currentCategory && currentCategory !== 'all') params.set('category', currentCategory);
+      if (currentSubFilter && currentSubFilter !== 'all') params.set('subtitle', currentSubFilter);
+      if (q) params.set('q', q);
+
+      const res = await fetch('/api/library?' + params.toString(), {headers: baseHeaders});
+      const data = await res.json();
+
+      const stats = data.stats || {};
+      document.getElementById('statsLabel').textContent =
+        `(共 ${stats.total || 0} 部 ｜ ✅ 有字幕 ${stats.with_subtitles || 0} ｜ ❌ 無字幕 ${stats.no_subtitles || 0})`;
+
+      const catBox = document.getElementById('categoryFilters');
+      let catHtml = `<span style="font-size:0.85rem;color:var(--muted);font-weight:600;">分類：</span>`;
+      catHtml += `<span class="pill ${currentCategory === 'all' ? 'active' : ''}" onclick="setCatFilter('all')">全部 (${stats.total || 0})</span>`;
+      (data.categories || []).forEach(c => {
+        const active = currentCategory === c.category ? 'active' : '';
+        catHtml += `<span class="pill ${active}" onclick="setCatFilter('${escapeHtml(c.category)}')">${escapeHtml(c.category)} (${c.count})</span>`;
+      });
+      catBox.innerHTML = catHtml;
+
+      const grid = document.getElementById('videoGrid');
+      const videos = data.videos || [];
+      if (!videos.length) {
+        grid.innerHTML = `<div style="color:var(--muted);padding:12px 0;">目前沒有符合條件的影片，請在上方貼上 YouTube 連結加入資料庫。</div>`;
+        return;
+      }
+
+      grid.innerHTML = videos.map(v => `
+        <div class="video-card">
+          <img class="thumb" src="${escapeHtml(v.thumbnail_url)}" alt="${escapeHtml(v.title)}" loading="lazy" />
+          <div class="video-body">
+            <div class="video-title"><a href="${escapeHtml(v.url)}" target="_blank">${escapeHtml(v.title)}</a></div>
+            <div class="meta">${escapeHtml(v.channel || '未知頻道')} · ${escapeHtml(v.video_id)}</div>
+            <div class="badges">
+              <span class="badge badge-cat">🏷️ ${escapeHtml(v.category)}</span>
+              ${subtitleBadge(v)}
+              ${v.has_description_recipe ? '<span class="badge badge-desc">📝 資訊欄有說明</span>' : ''}
+            </div>
+            ${v.notes ? `<div class="meta">📌 ${escapeHtml(v.notes)}</div>` : ''}
+            <div class="actions">
+              <button class="btn-direct" onclick="connectVideo('${escapeHtml(v.video_id)}', 'direct')">⚡ 直接串接</button>
+              <button class="btn-core" onclick="connectVideo('${escapeHtml(v.video_id)}', 'core_s3')">📺 傳送 CoreS3</button>
+              <button class="btn-ghost" onclick="recheckSubtitles('${escapeHtml(v.video_id)}')" title="重新偵測字幕">🔄</button>
+              <button class="btn-ghost" onclick="editCategory('${escapeHtml(v.video_id)}', '${escapeHtml(v.category)}')" title="修改分類">🏷️</button>
+              <button class="btn-danger" onclick="deleteVideo('${escapeHtml(v.video_id)}')" title="刪除">🗑️</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function addVideo() {
+      const url = document.getElementById('newUrl').value.trim();
+      const selCat = document.getElementById('newCategory').value;
+      const category = selCat === '__custom__'
+        ? (document.getElementById('customCategory').value.trim() || '未分類')
+        : selCat;
+      const notes = document.getElementById('newNotes').value.trim();
+      if (!url) { showToast('請先輸入 YouTube 連結'); return; }
+
+      const btn = document.getElementById('addBtn');
+      btn.disabled = true;
+      btn.textContent = '儲存與偵測字幕中...';
+      try {
+        const res = await fetch('/api/library', {
+          method: 'POST',
+          headers: baseHeaders,
+          body: JSON.stringify({url, category, notes})
+        });
+        const data = await res.json();
+        if (!data.ok) {
+          showToast('❌ ' + (data.error || '存入失敗'));
+        } else {
+          document.getElementById('newUrl').value = '';
+          document.getElementById('newNotes').value = '';
+          const subText = data.video.has_subtitles ? '有字幕' : '無字幕';
+          showToast(`✅ 已存入《${data.video.title}》（${subText}）`);
+          loadLibrary();
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '存入資料庫並檢查字幕';
+      }
+    }
+
+    async function connectVideo(videoId, mode) {
+      showToast(mode === 'direct' ? '⚡ 正在直接串接食譜...' : '📺 正在傳送至 M5Stack CoreS3...');
+      const res = await fetch(`/api/library/${encodeURIComponent(videoId)}/connect`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({mode})
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(mode === 'direct' ? '✅ 已直接串接完成！' : '✅ 已推播至 CoreS3 等待確認！');
+      } else {
+        showToast('❌ 串接失敗：' + (data.error || '未知錯誤'));
+      }
+      refreshActiveStatus();
+    }
+
+    async function recheckSubtitles(videoId) {
+      showToast('🔄 重新檢查字幕中...');
+      const res = await fetch(`/api/library/${encodeURIComponent(videoId)}/check-subtitles`, {
+        method: 'POST',
+        headers: baseHeaders
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(data.video.has_subtitles ? '✅ 偵測到字幕！' : '❌ 此影片目前無字幕');
+        loadLibrary();
+      }
+    }
+
+    async function editCategory(videoId, currentCat) {
+      const nextCat = prompt('請輸入新的分類名稱：', currentCat);
+      if (nextCat === null) return;
+      const res = await fetch(`/api/library/${encodeURIComponent(videoId)}`, {
+        method: 'PATCH',
+        headers: baseHeaders,
+        body: JSON.stringify({category: nextCat})
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast(`🏷️ 已更新分類為「${data.video.category}」`);
+        loadLibrary();
+      }
+    }
+
+    async function deleteVideo(videoId) {
+      if (!confirm('確定要從資料庫移除這部影片嗎？')) return;
+      const res = await fetch(`/api/library/${encodeURIComponent(videoId)}`, {
+        method: 'DELETE',
+        headers: baseHeaders
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast('🗑️ 已移除影片');
+        loadLibrary();
+      }
+    }
+
+    refreshActiveStatus();
+    loadLibrary();
+    setInterval(refreshActiveStatus, 4000);
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(html)
+
+
 async def handle_index_page(request: Request) -> HTMLResponse:
     """
     Built-in mobile share & M5Stack CoreS3 web test panel so the user can test from any phone browser.
@@ -817,9 +1291,10 @@ async def handle_index_page(request: Request) -> HTMLResponse:
 </head>
 <body>
   <div class="card">
-    <h1>🎬 手機語音同步播放器 (新增！)</h1>
-    <p style="margin-top:0;color:#475569;font-size:0.95rem;">在手機打開同步播放器，當對小智詢問食譜時間軸或說「跳到某一段」時，手機影片會即時自動跳轉！</p>
-    <a class="btn-link btn-player" href="/player">📱 開啟手機同步播放器 (/player)</a>
+    <h1>🎬 手機語音同步播放器 & 📚 影片資料庫</h1>
+    <p style="margin-top:0;color:#475569;font-size:0.95rem;">可預先將食譜影片存入資料庫、分類並標示是否有字幕，或開啟手機同步播放器即時跳轉。</p>
+    <a class="btn-link btn-yes" href="/library">📚 YouTube 影片資料庫 (/library)</a>
+    <a class="btn-link btn-player" href="/player">📱 手機同步播放器 (/player)</a>
   </div>
   <div class="card">
     <h1>1. 手機分享食譜影片連結 (HTTP POST /api/share)</h1>
@@ -894,8 +1369,15 @@ async def handle_index_page(request: Request) -> HTMLResponse:
 
 routes = [
     Route("/", endpoint=handle_index_page, methods=["GET"]),
+    Route("/library", endpoint=handle_library_page, methods=["GET"]),
     Route("/player", endpoint=handle_player_page, methods=["GET"]),
     Route("/api/share", endpoint=handle_share_recipe, methods=["POST"]),
+    Route("/api/library", endpoint=handle_library_list, methods=["GET"]),
+    Route("/api/library", endpoint=handle_library_add, methods=["POST"]),
+    Route("/api/library/{video_id}", endpoint=handle_library_update, methods=["PATCH"]),
+    Route("/api/library/{video_id}", endpoint=handle_library_delete, methods=["DELETE"]),
+    Route("/api/library/{video_id}/check-subtitles", endpoint=handle_library_check_subtitles, methods=["POST"]),
+    Route("/api/library/{video_id}/connect", endpoint=handle_library_connect, methods=["POST"]),
     Route("/api/m5/poll", endpoint=handle_m5_poll, methods=["GET"]),
     Route("/api/m5/confirm", endpoint=handle_m5_confirm, methods=["POST"]),
     WebSocketRoute("/api/m5/ws", endpoint=handle_m5_websocket),
