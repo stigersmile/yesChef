@@ -502,3 +502,83 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 ## 1. Git 提交內容
 - 納入提交檔案：`video_library.py`、`recipe_state.py`、`share_bridge_server.py`、`youtube_server.py`、`test_server.py`、`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`。
 - 本次提交包含 `cooking_notes` 關聯資料表、`/library` 與 `/player` 筆記介面、小智語音筆記 MCP 工具、`POST /api/phone/playback` 暫停/停止時間回報，以及 11/11 通過的單元測試。
+
+
+---
+
+# 執行報告 (Report) - 確認 YesChef 後台服務在線運作中 (2026-12-17 13:18)
+
+## 1. 服務狀態檢查
+- **`share_bridge_server.py`**：PID `7691`（監聽 `:8000`，`/player` 回應 `HTTP 200`）
+- **`ngrok http 8000`**：PID `7123`（公開網址：`https://a1fe-219-91-53-106.ngrok-free.app`）
+- **`mcp_pipe.py`**：PID `7699`（持續連線小智 AI 雲端 MCP 接入點）
+
+
+---
+
+# 執行報告 (Report) - 暫停並重新啟動 YesChef 後台全套服務 (2026-12-17 13:25)
+
+## 1. 暫停與重啟結果
+- 已先完整停止所有舊程序（`ALL_STOPPED`），並重新啟動三大常駐服務：
+  1. **`share_bridge_server.py`**：PID `14123`，監聽 `http://0.0.0.0:8000`
+  2. **`mcp_pipe.py`**：已重新連上小智 AI 雲端 MCP 接入點並拉起 `youtube_server.py`（PID `14178`）
+  3. **`ngrok http 8000`**：已配發全新公開 HTTPS 網址 `https://0718-219-91-53-106.ngrok-free.app`
+     - **食譜影片資料庫**：`https://0718-219-91-53-106.ngrok-free.app/library`
+     - **手機語音同步播放器**：`https://0718-219-91-53-106.ngrok-free.app/player`
+     - **手機分享捷徑 POST 端點**：`https://0718-219-91-53-106.ngrok-free.app/api/share`
+
+
+---
+
+# 執行報告 (Report) - 切換至 Cloudflare Tunnel 解決 ngrok ERR_NGROK_727 上限 (2026-12-17 13:46)
+
+## 1. 問題原因與解決方案
+- **原因**：`ngrok` 免費帳號本月 HTTP 請求次數已達上限（`ERR_NGROK_727`），且原本前端 `/player`、`/library` 與 `/` 每 3～4 秒自動輪詢加劇了請求消耗。
+- **優化 (`share_bridge_server.py`)**：調整為「WebSocket 連線正常時停止備援輪詢、分頁隱藏時不輪詢」，將閒置期請求量降到趨近於零。
+- **切換通道 (`cloudflared`)**：透過 Homebrew 安裝 `cloudflared`（`2026.12.1`）並啟動 Cloudflare Quick Tunnel（無每月 HTTP 請求上限、支援 WSS、無警告攔截頁）：
+  - **食譜影片資料庫**：`https://insider-man-atomic-ships.trycloudflare.com/library`
+  - **手機語音同步播放器**：`https://insider-man-atomic-ships.trycloudflare.com/player`
+  - **網頁控制台**：`https://insider-man-atomic-ships.trycloudflare.com/`
+  - **手機分享捷徑 POST 端點**：`https://insider-man-atomic-ships.trycloudflare.com/api/share`
+  - *(同區網免外網備援：`http://192.168.0.107:8000/library`)*
+
+
+---
+
+# 執行報告 (Report) - 三頁導覽改為統一漢堡側邊抽屜選單 (`☰`) (2026-12-17 14:04)
+
+## 1. 實作與驗證結果
+- 在 `share_bridge_server.py` 新增共用 `_render_nav_drawer(active_path, dark)` 元件，提供左側滑出抽屜選單（點擊 `☰` 展開，點擊背景遮罩、關閉鈕或 `ESC` 自動收合，並自動高亮目前頁面）。
+- 已統一套用至 `/`（淺色主題）、`/library`（淺色主題）與 `/player`（深色主題），移除原本常駐的膠囊按鈕與多餘頁面切換連結。
+- 執行 `.venv/bin/python -m unittest test_server.py -v`：**11 項測試全數通過 (`OK`)**。
+- 已重啟 `share_bridge_server.py` 套用新版介面（Cloudflare Tunnel `https://insider-man-atomic-ships.trycloudflare.com` 維持不變）。
+
+
+---
+
+# 執行報告 (Report) - 調整 /library 卡片按鈕為全寬「⚡ 直接串接」 (2026-12-17 14:08)
+
+## 1. 變更內容
+- 在 `share_bridge_server.py` 的 `/library` 卡片操作列移除「📺 傳送 CoreS3」按鈕，僅保留「⚡ 直接串接」並設為全寬長按鈕（`flex: 1 0 100%`）。
+- 執行 `.venv/bin/python -m unittest test_server.py -v`：**11 項測試全數通過 (`OK`)**。
+- 已重啟 `share_bridge_server.py` 套用新版介面（Cloudflare Tunnel `https://insider-man-atomic-ships.trycloudflare.com/library` 維持不變）。
+
+
+---
+
+# 執行報告 (Report) - 為 /library 食譜卡片加入右上角「⋯」隱藏選單 (2026-12-17 14:21)
+
+## 1. 變更與驗證結果
+- 在 `share_bridge_server.py` 的 `/library` 卡片標題列右上角新增 YouTube 風格「**⋯**」下拉選單（收納 `🔄 重新偵測字幕`、`🏷️ 修改分類`、`🗑️ 刪除影片`，點選項目或點擊卡片外空白處自動關閉）。
+- 卡片底部操作列簡化為 **`⚡ 直接串接`**（主按鈕彈性佔滿剩餘寬度）與 **`📝 筆記`** 兩顆按鈕。
+- 執行 `.venv/bin/python -m unittest test_server.py -v`：**11 項測試全數通過 (`OK`)**。
+- 已重啟 `share_bridge_server.py` 套用新版介面（Cloudflare Tunnel `https://insider-man-atomic-ships.trycloudflare.com/library` 維持不變）。
+
+
+---
+
+# 執行報告 (Report) - 提交 UI 漢堡選單、卡片隱藏選單與輪詢優化至本地 Git (2026-12-17 14:53)
+
+## 1. Git 提交內容
+- 納入提交檔案：`share_bridge_server.py`、`todolist.md`、`report.md`。
+- 本次提交包含三頁統一 `☰` 漢堡側邊抽屜選單、`/library` 卡片右上角 `⋯` 隱藏選單與全寬「⚡ 直接串接」按鈕，以及 WebSocket 連線中停止冗餘輪詢的流量優化。

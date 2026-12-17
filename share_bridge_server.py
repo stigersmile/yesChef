@@ -99,6 +99,85 @@ def _build_phone_state_payload(state: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _render_nav_drawer(active_path: str, dark: bool = False) -> str:
+    """Render shared slide-out hamburger drawer navigation across /, /library, and /player."""
+    items = [
+        ("/", "🏠 控制台"),
+        ("/library", "📚 YouTube 影片資料庫"),
+        ("/player", "📱 手機同步播放器"),
+    ]
+    links_html = "\n".join(
+        f'<a href="{path}" class="yc-nav-link{" active" if path == active_path else ""}">{label}</a>'
+        for path, label in items
+    )
+    bg = "#0f172a" if dark else "#ffffff"
+    fg = "#f1f5f9" if dark else "#0f172a"
+    border = "#1e293b" if dark else "#e2e8f0"
+    hover_bg = "#1e293b" if dark else "#f1f5f9"
+    btn_bg = "#1e293b" if dark else "#ffffff"
+    btn_fg = "#f8fafc" if dark else "#0f172a"
+    btn_border = "#334155" if dark else "#cbd5e1"
+
+    return f"""
+<style>
+  .yc-menu-btn {{
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 38px; height: 38px; padding: 0; border-radius: 9px;
+    border: 1px solid {btn_border}; background: {btn_bg}; color: {btn_fg};
+    font-size: 1.2rem; line-height: 1; cursor: pointer; flex-shrink: 0;
+  }}
+  .yc-topbar {{
+    display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
+  }}
+  .yc-topbar-title {{ font-weight: 700; font-size: 1.05rem; }}
+  .yc-backdrop {{
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.5);
+    z-index: 90; display: none;
+  }}
+  .yc-backdrop.open {{ display: block; }}
+  .yc-drawer {{
+    position: fixed; top: 0; left: 0; bottom: 0; width: 264px; max-width: 82vw;
+    background: {bg}; color: {fg}; border-right: 1px solid {border};
+    z-index: 100; padding: 16px; display: flex; flex-direction: column; gap: 8px;
+    transform: translateX(-105%); transition: transform 0.22s ease;
+    box-shadow: 6px 0 24px rgba(0, 0, 0, 0.22);
+  }}
+  .yc-drawer.open {{ transform: translateX(0); }}
+  .yc-drawer-head {{
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 12px; margin-bottom: 6px; border-bottom: 1px solid {border};
+    font-weight: 700; font-size: 1rem;
+  }}
+  .yc-nav-link {{
+    display: block; padding: 11px 14px; border-radius: 9px;
+    text-decoration: none; color: {fg}; font-weight: 600; font-size: 0.94rem;
+  }}
+  .yc-nav-link:hover {{ background: {hover_bg}; }}
+  .yc-nav-link.active {{ background: #2563eb; color: #ffffff; }}
+</style>
+<div id="ycBackdrop" class="yc-backdrop" onclick="ycToggleDrawer(false)"></div>
+<aside id="ycDrawer" class="yc-drawer" aria-label="導覽選單">
+  <div class="yc-drawer-head">
+    <span>🍳 YesChef 選單</span>
+    <button class="yc-menu-btn" onclick="ycToggleDrawer(false)" aria-label="關閉選單">✕</button>
+  </div>
+  {links_html}
+</aside>
+<script>
+  function ycToggleDrawer(forceState) {{
+    const drawer = document.getElementById('ycDrawer');
+    const backdrop = document.getElementById('ycBackdrop');
+    const open = typeof forceState === 'boolean' ? forceState : !drawer.classList.contains('open');
+    drawer.classList.toggle('open', open);
+    backdrop.classList.toggle('open', open);
+  }}
+  document.addEventListener('keydown', (e) => {{
+    if (e.key === 'Escape') ycToggleDrawer(false);
+  }});
+</script>
+"""
+
+
 async def _parse_incoming_share_request(request: Request) -> Dict[str, str]:
     """
     Support multiple mobile share formats:
@@ -504,9 +583,13 @@ async def handle_player_page(request: Request) -> HTMLResponse:
 </head>
 <body>
   <header>
-    <div class="brand">🍳 YesChef 語音同步播放器</div>
+    <div class="brand">
+      <button class="yc-menu-btn" onclick="ycToggleDrawer(true)" aria-label="開啟選單">☰</button>
+      <span>🍳 YesChef 語音同步播放器</span>
+    </div>
     <div id="wsBadge" class="badge">連線中...</div>
   </header>
+  __YC_NAV_DRAWER__
 
   <div class="video-wrap">
     <div id="yt-player"></div>
@@ -527,8 +610,6 @@ async def handle_player_page(request: Request) -> HTMLResponse:
       <button class="btn" onclick="localRelativeSeek(10)">⏩ +10s</button>
       <a id="openYtAppBtn" class="btn btn-yt" href="https://www.youtube.com" target="_blank" rel="noopener">↗ 在 YouTube App 開啟此秒數</a>
       <button class="btn btn-confirm" onclick="toggleNoteBox()">📝 記筆記</button>
-      <a class="btn" href="/library">📚 影片庫</a>
-      <a class="btn" href="/">⚙️ 控制台</a>
     </div>
     <div id="notePanel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid #1e293b;">
       <div id="noteTsHint" style="font-size:0.8rem;color:#60a5fa;margin-bottom:6px;font-weight:600;">⏱ 將自動對應影片停止時間</div>
@@ -855,11 +936,12 @@ async def handle_player_page(request: Request) -> HTMLResponse:
       }
     }
 
+    let ws = null;
     function connectWebSocket() {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${location.host}/api/phone/ws`;
       const badge = document.getElementById('wsBadge');
-      const ws = new WebSocket(wsUrl);
+      ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
         badge.textContent = '🟢 小智同步連線中';
@@ -885,8 +967,10 @@ async def handle_player_page(request: Request) -> HTMLResponse:
       };
     }
 
-    // Periodic backup sync (handles mobile screen wake-up seamlessly)
+    // Backup polling only when WebSocket is disconnected and tab is visible
     async function pollBackupState() {
+      if (document.hidden) return;
+      if (ws && ws.readyState === WebSocket.OPEN) return;
       try {
         const res = await fetch('/api/phone/state', {
           headers: { 'ngrok-skip-browser-warning': 'true' }
@@ -912,11 +996,11 @@ async def handle_player_page(request: Request) -> HTMLResponse:
     }, 1500);
 
     connectWebSocket();
-    setInterval(pollBackupState, 3000);
+    setInterval(pollBackupState, 5000);
   </script>
 </body>
 </html>"""
-    return HTMLResponse(html)
+    return HTMLResponse(html.replace("__YC_NAV_DRAWER__", _render_nav_drawer("/player", dark=True)))
 
 
 async def handle_library_list(request: Request) -> JSONResponse:
@@ -1149,9 +1233,6 @@ async def handle_library_page(request: Request) -> HTMLResponse:
     :root { --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0; --primary: #2563eb; --accent: #ef4444; --green: #10b981; --amber: #f59e0b; }
     * { box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 960px; margin: 0 auto; padding: 16px; background: var(--bg); color: var(--text); }
-    .nav { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-    .nav a { text-decoration: none; padding: 8px 14px; border-radius: 8px; background: #e2e8f0; color: var(--text); font-weight: 600; font-size: 0.9rem; }
-    .nav a.active { background: var(--primary); color: #fff; }
     .card { background: var(--card); border-radius: 12px; padding: 18px; margin-bottom: 16px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid var(--border); }
     h1 { font-size: 1.3rem; margin: 0 0 8px 0; }
     h2 { font-size: 1.05rem; margin: 0 0 12px 0; }
@@ -1168,10 +1249,20 @@ async def handle_library_page(request: Request) -> HTMLResponse:
     .pill { padding: 6px 12px; border-radius: 999px; background: #f1f5f9; color: var(--text); font-size: 0.85rem; font-weight: 600; cursor: pointer; border: 1px solid transparent; }
     .pill.active { background: #dbeafe; color: #1d4ed8; border-color: #93c5fd; }
     .video-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
-    .video-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
-    .thumb { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #0f172a; }
+    .video-card { background: #fff; border: 1px solid var(--border); border-radius: 12px; display: flex; flex-direction: column; position: relative; }
+    .thumb { width: 100%; aspect-ratio: 16/9; object-fit: cover; background: #0f172a; border-radius: 11px 11px 0 0; }
     .video-body { padding: 14px; flex: 1; display: flex; flex-direction: column; gap: 8px; }
-    .video-title { font-weight: 700; font-size: 0.98rem; line-height: 1.35; }
+    .video-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .video-title { font-weight: 700; font-size: 0.98rem; line-height: 1.35; flex: 1; }
+    .card-menu-wrap { position: relative; flex-shrink: 0; }
+    .card-menu-btn { width: 30px; height: 30px; padding: 0; border-radius: 8px; background: #f1f5f9; color: #334155; font-size: 1.1rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+    .card-menu-btn:hover { background: #e2e8f0; }
+    .card-menu-pop { position: absolute; right: 0; top: 34px; min-width: 152px; background: #fff; border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 25px rgba(15,23,42,0.16); padding: 6px; display: none; z-index: 40; }
+    .card-menu-pop.open { display: flex; flex-direction: column; gap: 2px; }
+    .card-menu-item { width: 100%; text-align: left; background: transparent; color: var(--text); padding: 8px 10px; border-radius: 7px; font-size: 0.84rem; font-weight: 600; }
+    .card-menu-item:hover { background: #f1f5f9; }
+    .card-menu-item.danger { color: #b91c1c; }
+    .card-menu-item.danger:hover { background: #fee2e2; }
     .video-title a { color: inherit; text-decoration: none; }
     .video-title a:hover { text-decoration: underline; }
     .meta { font-size: 0.82rem; color: var(--muted); }
@@ -1189,11 +1280,11 @@ async def handle_library_page(request: Request) -> HTMLResponse:
   </style>
 </head>
 <body>
-  <div class="nav">
-    <a href="/">🏠 控制台</a>
-    <a href="/library" class="active">📚 YouTube 影片資料庫</a>
-    <a href="/player">📱 手機同步播放器</a>
+  <div class="yc-topbar">
+    <button class="yc-menu-btn" onclick="ycToggleDrawer(true)" aria-label="開啟選單">☰</button>
+    <span class="yc-topbar-title">📚 YouTube 食譜影片資料庫</span>
   </div>
+  __YC_NAV_DRAWER__
 
   <div class="card status-bar" id="activeStatus">
     <span>目前串接狀態：讀取中...</span>
@@ -1307,6 +1398,7 @@ async def handle_library_page(request: Request) -> HTMLResponse:
     }
 
     async function refreshActiveStatus() {
+      if (document.hidden) return;
       try {
         const res = await fetch('/api/m5/poll', {headers: baseHeaders});
         const data = await res.json();
@@ -1350,7 +1442,17 @@ async def handle_library_page(request: Request) -> HTMLResponse:
         <div class="video-card">
           <img class="thumb" src="${escapeHtml(v.thumbnail_url)}" alt="${escapeHtml(v.title)}" loading="lazy" />
           <div class="video-body">
-            <div class="video-title"><a href="${escapeHtml(v.url)}" target="_blank">${escapeHtml(v.title)}</a></div>
+            <div class="video-head">
+              <div class="video-title"><a href="${escapeHtml(v.url)}" target="_blank">${escapeHtml(v.title)}</a></div>
+              <div class="card-menu-wrap" onclick="event.stopPropagation()">
+                <button class="card-menu-btn" onclick="toggleCardMenu('${escapeHtml(v.video_id)}')" title="影片選項" aria-label="影片選項">⋯</button>
+                <div class="card-menu-pop" id="cmenu-${escapeHtml(v.video_id)}">
+                  <button class="card-menu-item" onclick="closeAllCardMenus(); recheckSubtitles('${escapeHtml(v.video_id)}')">🔄 重新偵測字幕</button>
+                  <button class="card-menu-item" onclick="closeAllCardMenus(); editCategory('${escapeHtml(v.video_id)}', '${escapeHtml(v.category)}')">🏷️ 修改分類</button>
+                  <button class="card-menu-item danger" onclick="closeAllCardMenus(); deleteVideo('${escapeHtml(v.video_id)}')">🗑️ 刪除影片</button>
+                </div>
+              </div>
+            </div>
             <div class="meta">${escapeHtml(v.channel || '未知頻道')} · ${escapeHtml(v.video_id)}</div>
             <div class="badges">
               <span class="badge badge-cat">🏷️ ${escapeHtml(v.category)}</span>
@@ -1360,12 +1462,8 @@ async def handle_library_page(request: Request) -> HTMLResponse:
             </div>
             ${v.notes ? `<div class="meta">📌 ${escapeHtml(v.notes)}</div>` : ''}
             <div class="actions">
-              <button class="btn-direct" onclick="connectVideo('${escapeHtml(v.video_id)}', 'direct')">⚡ 直接串接</button>
-              <button class="btn-core" onclick="connectVideo('${escapeHtml(v.video_id)}', 'core_s3')">📺 傳送 CoreS3</button>
-              <button class="btn-ghost" onclick="openNotesModal('${escapeHtml(v.video_id)}', '${escapeHtml(v.title)}')" title="做菜筆記">📝 筆記</button>
-              <button class="btn-ghost" onclick="recheckSubtitles('${escapeHtml(v.video_id)}')" title="重新偵測字幕">🔄</button>
-              <button class="btn-ghost" onclick="editCategory('${escapeHtml(v.video_id)}', '${escapeHtml(v.category)}')" title="修改分類">🏷️</button>
-              <button class="btn-danger" onclick="deleteVideo('${escapeHtml(v.video_id)}')" title="刪除">🗑️</button>
+              <button class="btn-direct" style="flex:1;padding:10px 14px;font-size:0.9rem;" onclick="connectVideo('${escapeHtml(v.video_id)}', 'direct')">⚡ 直接串接</button>
+              <button class="btn-ghost" style="padding:10px 14px;font-size:0.88rem;" onclick="openNotesModal('${escapeHtml(v.video_id)}', '${escapeHtml(v.title)}')" title="做菜筆記">📝 筆記</button>
             </div>
           </div>
         </div>
@@ -1419,7 +1517,21 @@ async def handle_library_page(request: Request) -> HTMLResponse:
       } else {
         showToast('❌ 串接失敗：' + (data.error || '未知錯誤'));
       }
-      refreshActiveStatus();
+      function closeAllCardMenus() {
+      document.querySelectorAll('.card-menu-pop.open').forEach(el => el.classList.remove('open'));
+    }
+
+    function toggleCardMenu(videoId) {
+      const target = document.getElementById('cmenu-' + videoId);
+      if (!target) return;
+      const isOpen = target.classList.contains('open');
+      closeAllCardMenus();
+      if (!isOpen) target.classList.add('open');
+    }
+
+    document.addEventListener('click', closeAllCardMenus);
+
+    refreshActiveStatus();
     }
 
     async function recheckSubtitles(videoId) {
@@ -1544,13 +1656,27 @@ async def handle_library_page(request: Request) -> HTMLResponse:
       }
     }
 
+    function closeAllCardMenus() {
+      document.querySelectorAll('.card-menu-pop.open').forEach(el => el.classList.remove('open'));
+    }
+
+    function toggleCardMenu(videoId) {
+      const target = document.getElementById('cmenu-' + videoId);
+      if (!target) return;
+      const isOpen = target.classList.contains('open');
+      closeAllCardMenus();
+      if (!isOpen) target.classList.add('open');
+    }
+
+    document.addEventListener('click', closeAllCardMenus);
+
     refreshActiveStatus();
     loadLibrary();
-    setInterval(refreshActiveStatus, 4000);
+    setInterval(refreshActiveStatus, 15000);
   </script>
 </body>
 </html>"""
-    return HTMLResponse(html)
+    return HTMLResponse(html.replace("__YC_NAV_DRAWER__", _render_nav_drawer("/library", dark=False)))
 
 
 async def handle_index_page(request: Request) -> HTMLResponse:
@@ -1577,12 +1703,11 @@ async def handle_index_page(request: Request) -> HTMLResponse:
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>🎬 手機語音同步播放器 & 📚 影片資料庫</h1>
-    <p style="margin-top:0;color:#475569;font-size:0.95rem;">可預先將食譜影片存入資料庫、分類並標示是否有字幕，或開啟手機同步播放器即時跳轉。</p>
-    <a class="btn-link btn-yes" href="/library">📚 YouTube 影片資料庫 (/library)</a>
-    <a class="btn-link btn-player" href="/player">📱 手機同步播放器 (/player)</a>
+  <div class="yc-topbar">
+    <button class="yc-menu-btn" onclick="ycToggleDrawer(true)" aria-label="開啟選單">☰</button>
+    <span class="yc-topbar-title">🏠 YesChef 控制台</span>
   </div>
+  __YC_NAV_DRAWER__
   <div class="card">
     <h1>1. 手機分享食譜影片連結 (HTTP POST /api/share)</h1>
     <input id="ytUrl" type="text" placeholder="貼上 YouTube 食譜連結 (例如 https://youtu.be/...)" />
@@ -1608,6 +1733,7 @@ async def handle_index_page(request: Request) -> HTMLResponse:
   <script>
     const baseHeaders = {'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true'};
     async function refreshStatus() {
+      if (document.hidden) return;
       const res = await fetch('/api/m5/poll', {headers: baseHeaders});
       const data = await res.json();
       document.getElementById('statusBox').innerHTML =
@@ -1647,11 +1773,11 @@ async def handle_index_page(request: Request) -> HTMLResponse:
       document.getElementById('logBox').textContent = JSON.stringify(data, null, 2);
     }
     refreshStatus();
-    setInterval(refreshStatus, 3000);
+    setInterval(refreshStatus, 15000);
   </script>
 </body>
 </html>"""
-    return HTMLResponse(html)
+    return HTMLResponse(html.replace("__YC_NAV_DRAWER__", _render_nav_drawer("/", dark=False)))
 
 
 routes = [

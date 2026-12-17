@@ -226,3 +226,54 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 檢查 `git status` 確認變更檔案
 - [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
+
+
+# Todo List - 確認並啟動 YesChef 後台全套服務 (2026-12-17 13:18)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查並確認 `share_bridge_server.py` (Port 8000)、`ngrok http 8000` 與小智 `mcp_pipe.py` 皆已在線運作
+- [x] 驗證 `/player` 回應 `HTTP 200` 與公開網址並寫入 `report.md`
+
+
+# Todo List - 暫停並重新啟動 YesChef 後台全套服務 (2026-12-17 13:23)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 暫停並關閉所有既有 `share_bridge_server.py`、`ngrok`、`mcp_pipe.py` 與 `youtube_server.py` 程序
+- [x] 重新啟動三套常駐服務並驗證最新連線與 `ngrok` 公開網址，寫入 `report.md`
+
+
+# Todo List - 解決 ngrok ERR_NGROK_727 請求額度上限並切換備援通道 (2026-12-17 13:40)
+
+- [x] 接收問題（`ERR_NGROK_727: HTTP Requests exceeded`）並記錄至 `todolist.md`
+- [x] 安裝 `cloudflared`（Cloudflare Tunnel，無每月 HTTP 請求上限且免警告頁）
+- [x] 優化 `share_bridge_server.py` 前端輪詢頻率（WebSocket 連線中停止每 3 秒備援輪詢）並啟動 Cloudflare Quick Tunnel
+- [x] 驗證公開網址可正常存取並寫入 `report.md`
+
+
+# Todo List - 將三頁導覽統一改為漢堡側邊抽屜選單 (`☰`) (2026-12-17 13:53)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 在 `share_bridge_server.py` 抽離共用的漢堡側邊抽屜元件（支援點擊展開、點遮罩/ESC/選單自動收合、標示目前所在頁面）
+- [x] 套用至 `/`（控制台）、`/library`（影片資料庫）與 `/player`（手機同步播放器），並移除原本常駐膠囊按鈕
+- [x] 執行單元測試（11/11 通過）、重啟 `share_bridge_server.py` 套用變更並寫入 `report.md`
+
+
+# Todo List - 調整 /library 食譜卡片按鈕為全寬「⚡ 直接串接」 (2026-12-17 14:08)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 移除 `/library` 卡片上的「📺 傳送 CoreS3」按鈕，將「⚡ 直接串接」改為全寬長按鈕
+- [x] 執行單元測試、重啟 `share_bridge_server.py` 套用變更並寫入 `report.md`
+
+
+# Todo List - 為 /library 食譜卡片加入右上角「⋯」隱藏選單 (2026-12-17 14:12)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 在 `/library` 卡片標題列右上角加入「⋯」隱藏選單（收納 `🔄 重新偵測字幕`、`🏷️ 修改分類`、`🗑️ 刪除影片`），卡片底部保留「⚡ 直接串接」與「📝 筆記」
+- [x] 執行單元測試（11/11 通過）、重啟 `share_bridge_server.py` 套用變更並寫入 `report.md`
+
+
+# Todo List - 將 UI 漢堡選單、卡片隱藏選單與輪詢優化提交至本地 Git (2026-12-17 14:53)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查 `git status` 確認變更檔案（`share_bridge_server.py`、`todolist.md`、`report.md`）
+- [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
