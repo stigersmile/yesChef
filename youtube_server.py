@@ -887,6 +887,7 @@ def list_saved_recipes(category: str = "", only_with_subtitles: bool = False) ->
             "subtitle_languages": v["subtitle_languages"],
             "has_description_recipe": v["has_description_recipe"],
             "notes": v["notes"],
+            "cooking_note_count": v.get("cooking_note_count", 0),
         }
         for v in data["videos"]
     ]
@@ -936,6 +937,130 @@ def connect_saved_recipe(video_id_or_title: str) -> str:
     return confirm_recipe_connection(accept=True)
 
 
+def _resolve_target_recipe_for_notes(video_id_or_title: str = "") -> Dict[str, Any]:
+    """Resolve target video_id + title for cooking notes from explicit query or current ACTIVE state."""
+    query = (video_id_or_title or "").strip()
+    if query:
+        vid = extract_video_id(query)
+        if vid:
+            saved = video_library.get_video(vid)
+            if saved:
+                return {"video_id": saved["video_id"], "title": saved["title"], "fallback": None}
+            state = recipe_state.load_recipe_state()
+            fb = state if state.get("video_id") == vid else None
+            return {"video_id": vid, "title": (fb or {}).get("title") or f"YouTube ({vid})", "fallback": fb}
+        found = video_library.find_video(query)
+        if found:
+            return {"video_id": found["video_id"], "title": found["title"], "fallback": None}
+        return {"video_id": None, "error": f"資料庫中找不到符合「{query}」的食譜影片。"}
+
+    state = recipe_state.load_recipe_state()
+    vid = state.get("video_id")
+    if not vid or state.get("status") == "IDLE":
+        return {
+            "video_id": None,
+            "error": "目前沒有正在進行的食譜影片，請先串接食譜，或指定要記錄的食譜名稱。",
+        }
+    return {"video_id": vid, "title": state.get("title") or f"YouTube ({vid})", "fallback": state}
+
+
+@mcp.tool()
+def add_cooking_note(
+    note: str,
+    video_timestamp: str = "",
+    video_id_or_title: str = "",
+) -> str:
+    """
+    [YesChef 語音記做菜筆記] 將使用者的做菜心得、火候或調味調整筆記寫入對應的食譜資料庫。
+    當使用者說「幫我記一下：下次醬油少放半匙」、「記錄這個步驟大火收汁 2 分鐘」時呼叫此工具。
+
+    Args:
+        note: 要儲存的做菜筆記內容。
+        video_timestamp: 選填，對應影片時間點（例如 '02:30'、'2分30秒' 或 '150'）。
+        video_id_or_title: 選填，指定資料庫中的食譜 ID 或標題關鍵字；留空則自動寫入目前 ACTIVE 的食譜。
+
+    Returns:
+        JSON string confirming the saved cooking note.
+    """
+    resolved = _resolve_target_recipe_for_notes(video_id_or_title)
+    if not resolved.get("video_id"):
+        return json.dumps({"ok": False, "error": resolved["error"]}, ensure_ascii=False, indent=2)
+
+    ts_sec: Optional[float] = None
+    timestamp_source = "none"
+    if (video_timestamp or "").strip():
+        ts_sec = parse_timestamp_to_seconds(video_timestamp)
+        if ts_sec is not None:
+            timestamp_source = "explicit"
+    else:
+        state = recipe_state.load_recipe_state()
+        pb = state.get("playback_status") or {}
+        if (
+            pb.get("video_id") == resolved["video_id"]
+            and float(pb.get("updated_at") or 0.0) > 0.0
+        ):
+            ts_sec = float(pb.get("current_time_sec") or 0.0)
+            timestamp_source = (
+                "player_stopped_time"
+                if pb.get("player_state") in ("paused", "ended")
+                else "player_current_time"
+            )
+
+    try:
+        saved_note = video_library.add_cooking_note(
+            video_id=resolved["video_id"],
+            content=note,
+            video_timestamp_sec=ts_sec,
+            source="xiaozhi_voice",
+            fallback_state=resolved.get("fallback"),
+        )
+        ts_badge = f" [{saved_note['video_timestamp']}]" if saved_note.get("video_timestamp") else ""
+        return json.dumps(
+            {
+                "ok": True,
+                "video_id": resolved["video_id"],
+                "title": resolved["title"],
+                "timestamp_source": timestamp_source,
+                "note": saved_note,
+                "message": f"已將做菜筆記寫入《{resolved['title']}》{ts_badge}：{saved_note['content']}",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    except Exception as exc:
+        return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2)
+
+
+@mcp.tool()
+def get_cooking_notes(video_id_or_title: str = "") -> str:
+    """
+    [YesChef 查詢歷史做菜筆記] 讀取目前食譜（或指定食譜）過去記錄的所有做菜筆記與調味調整心得。
+    當使用者問「我上次做這道菜記了什麼筆記？」、「這道菜我有寫什麼提醒嗎？」時呼叫此工具。
+
+    Args:
+        video_id_or_title: 選填，指定食譜影片 ID 或標題關鍵字；留空則讀取目前 ACTIVE 的食譜。
+
+    Returns:
+        JSON string listing all saved cooking notes for the recipe, newest first.
+    """
+    resolved = _resolve_target_recipe_for_notes(video_id_or_title)
+    if not resolved.get("video_id"):
+        return json.dumps({"ok": False, "error": resolved["error"]}, ensure_ascii=False, indent=2)
+
+    notes = video_library.list_cooking_notes(resolved["video_id"])
+    return json.dumps(
+        {
+            "ok": True,
+            "video_id": resolved["video_id"],
+            "title": resolved["title"],
+            "count": len(notes),
+            "notes": notes,
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
 @mcp.prompt()
 def analyze_youtube_content_prompt(search_term: str, num_videos: int = 5) -> str:
     """
@@ -974,6 +1099,7 @@ def yeschef_cooking_assistant_prompt() -> str:
 2. **確認串接流程**：若狀態為 `PENDING_CONFIRM`，主動告訴使用者：「收到您手機分享的食譜影片《標題》，請問要串接這份食譜資訊嗎？」當使用者回答「好/是/確認」，立即呼叫 `confirm_recipe_connection(accept=True)`。
 3. **料理問答流程**：當狀態為 `ACTIVE` 時，根據使用者的問題（如食材清單、調味料比例、料理步驟、時間火候），使用 `get_pending_or_active_recipe` 或 `query_active_recipe_step` 查詢逐字稿，並給出適合語音播報、簡潔明確且附帶影片時間點 `[MM:SS]` 的回答。
 4. **手機影片同步跳段與播放控制**：當使用者說「幫我跳到那一段」、「給我看畫面」、「跳到 2 分 20 秒」時，呼叫 `seek_recipe_video` 驅動手機 `/player` 畫面即時跳轉；當使用者說「暫停」、「繼續播放」、「倒退 10 秒」時，呼叫 `control_recipe_video_playback`。
+5. **語音做菜筆記與回顧**：當使用者說「幫我記一下 / 記筆記...」時，呼叫 `add_cooking_note` 將心得寫入目前食譜資料庫；當使用者問「我上次做這道菜記了什麼筆記？」時，呼叫 `get_cooking_notes` 並簡潔念出過去的調整紀錄。
 """
 
 

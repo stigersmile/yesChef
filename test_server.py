@@ -233,6 +233,8 @@ class TestYouTubeMCPServer(unittest.TestCase):
             self.assertIn("control_recipe_video_playback", tool_names)
             self.assertIn("list_saved_recipes", tool_names)
             self.assertIn("connect_saved_recipe", tool_names)
+            self.assertIn("add_cooking_note", tool_names)
+            self.assertIn("get_cooking_notes", tool_names)
 
             prompts = await youtube_server.mcp.list_prompts()
             prompt_names = [p.name for p in prompts]
@@ -379,6 +381,77 @@ class TestYouTubeMCPServer(unittest.TestCase):
         del_resp = client.delete("/api/library/abcdefghijk")
         self.assertEqual(del_resp.status_code, 200)
         self.assertEqual(client.get("/api/library").json()["stats"]["total"], 1)
+
+    def test_cooking_notes_voice_and_api_flow(self):
+        # 1. Active recipe not yet in video_library.db -> add_cooking_note auto-enrolls it
+        recipe_state.set_active_recipe(
+            video_id="z9Y8x7W6v5U",
+            url="https://www.youtube.com/watch?v=z9Y8x7W6v5U",
+            metadata={"title": "蒜香奶油蝦", "channel": "KitchenLab"},
+            transcript_info={
+                "language": "繁體中文",
+                "language_code": "zh-TW",
+                "is_generated": False,
+                "snippet_count": 1,
+                "estimated_duration": "03:00",
+                "snippets": [{"timestamp": "01:20", "start": 80.0, "duration": 5.0, "text": "下蒜末炒香"}],
+                "timestamped_transcript": "[01:20] 下蒜末炒香",
+                "full_text": "下蒜末炒香",
+            },
+        )
+
+        voice_add = json.loads(
+            youtube_server.add_cooking_note(
+                note="下次蒜末晚點下比較不會焦",
+                video_timestamp="01:20",
+            )
+        )
+        self.assertTrue(voice_add["ok"])
+        self.assertEqual(voice_add["video_id"], "z9Y8x7W6v5U")
+        self.assertEqual(voice_add["note"]["video_timestamp"], "01:20")
+        self.assertEqual(voice_add["note"]["source"], "xiaozhi_voice")
+
+        # Auto-enrolled in library
+        enrolled = video_library.get_video("z9Y8x7W6v5U")
+        self.assertIsNotNone(enrolled)
+        self.assertEqual(enrolled["title"], "蒜香奶油蝦")
+
+        # 2. Add another note via HTTP API (/api/library/{id}/notes)
+        client = TestClient(share_bridge_server.app)
+        api_add = client.post(
+            "/api/library/z9Y8x7W6v5U/notes",
+            json={"content": "奶油改用無鹽奶油更清爽", "video_timestamp_sec": 95, "source": "phone_player"},
+        )
+        self.assertEqual(api_add.status_code, 201)
+        note2 = api_add.json()["note"]
+        self.assertEqual(note2["video_timestamp"], "01:35")
+
+        # 3. Verify list_videos includes cooking_note_count == 2
+        lib_data = client.get("/api/library").json()
+        self.assertEqual(lib_data["videos"][0]["cooking_note_count"], 2)
+
+        # 4. Verify MCP get_cooking_notes returns both notes
+        voice_get = json.loads(youtube_server.get_cooking_notes())
+        self.assertTrue(voice_get["ok"])
+        self.assertEqual(voice_get["count"], 2)
+
+        # 5. Delete one note via HTTP API
+        del_note = client.delete(f"/api/library/z9Y8x7W6v5U/notes/{note2['id']}")
+        self.assertEqual(del_note.status_code, 200)
+        notes_after = client.get("/api/library/z9Y8x7W6v5U/notes").json()
+        self.assertEqual(notes_after["count"], 1)
+
+        # 6. Player reports paused/stopped timestamp -> Xiaozhi add_cooking_note auto-binds it
+        pb_resp = client.post(
+            "/api/phone/playback",
+            json={"video_id": "z9Y8x7W6v5U", "current_time_sec": 145.0, "player_state": "paused"},
+        )
+        self.assertEqual(pb_resp.status_code, 200)
+        auto_ts_note = json.loads(youtube_server.add_cooking_note(note="這裡記得轉小火收汁"))
+        self.assertTrue(auto_ts_note["ok"])
+        self.assertEqual(auto_ts_note["timestamp_source"], "player_stopped_time")
+        self.assertEqual(auto_ts_note["note"]["video_timestamp"], "02:25")
+        self.assertEqual(auto_ts_note["note"]["video_timestamp_sec"], 145.0)
 
 
 if __name__ == "__main__":

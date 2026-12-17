@@ -195,3 +195,34 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 檢查 `git status` 確認變更檔案（`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`）
 - [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
+
+
+# Todo List - 規劃「做菜筆記寫入對應資料庫食譜」技術方案 (/plan, 2026-12-17)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢視 `video_library.py`、`share_bridge_server.py` 與 `youtube_server.py` 現有結構
+- [x] 產出純筆記精簡版實作計畫 (`cooking_notes_photos_plan.md`) 並等待使用者確認與核准
+- [x] （核准後執行）實作 `cooking_notes` 資料表、REST API、`/library` & `/player` UI、小智語音記筆記 MCP 工具與測試（11/11 全數通過）
+
+
+# Todo List - 啟動 YesChef 全套服務進行做菜筆記功能實機測試 (2026-12-17)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 啟動 `share_bridge_server.py` (Port 8000)、`ngrok http 8000` 與小智 `mcp_pipe.py`
+- [x] 驗證服務在線並提供最新 `ngrok` 網址與測試步驟寫入 `report.md`
+
+
+# Todo List - 讓做菜筆記自動對應影片暫停／停止時間點 (2026-12-17)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 在 `recipe_state.py` 新增 `playback_status`（記錄影片暫停/停止/播放秒數）與 `update_playback_status()`
+- [x] 在 `share_bridge_server.py` 新增 `POST /api/phone/playback`，讓 `/player` 於暫停、停止、跳轉與播放時自動回報秒數，並在 `/player` 記筆記面板顯示目前鎖定的停止時間點
+- [x] 在 `youtube_server.py` 的 `add_cooking_note()` 自動讀取 `playback_status` 的停止/暫停秒數（當未手動指定時間時）
+- [x] 補充單元測試驗證暫停秒數同步與筆記自動綁定（11/11 通過），重啟服務並寫入 `report.md`
+
+
+# Todo List - 將做菜筆記與停止時間點自動綁定功能提交至本地 Git (2026-12-17)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查 `git status` 確認變更檔案
+- [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`

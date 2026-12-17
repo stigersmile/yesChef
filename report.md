@@ -448,3 +448,57 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 ## 1. Git 提交內容
 - 納入提交檔案：`TECHNICAL_DOCS.md`（升級至 v1.3，補齊五階段雙軌流程、SQLite 影片庫 `/library` API 與 9 個 MCP Tools 規格）、`todolist.md`、`report.md`。
 - `.env`、`.venv/`、`active_recipe.json` 與 `video_library.db` 維持由 `.gitignore` 排除。
+
+
+---
+
+# 執行報告 (Report) - 實作「做菜筆記寫入對應資料庫食譜」功能 (2026-12-17)
+
+## 1. 實作項目摘要
+- **`video_library.py`**：啟用 `PRAGMA foreign_keys = ON`，新增 `cooking_notes` 關聯資料表、`ensure_video_in_library()`（未收錄的 `ACTIVE` 影片自動補建）、`add_cooking_note()`、`list_cooking_notes()`、`delete_cooking_note()`，並在 `list_videos()` 回傳 `cooking_note_count`。
+- **`youtube_server.py`**：新增 `add_cooking_note` 與 `get_cooking_notes` 兩個 `@mcp.tool()`（總計 11 個 MCP Tools），並更新 `yeschef_cooking_assistant_prompt` 引導小智語音記筆記與回顧歷史筆記。
+- **`share_bridge_server.py`**：新增 `GET / POST / DELETE /api/library/{video_id}/notes`；於 `/library` 卡片加入 `📝 X 則筆記` 徽章與筆記管理彈窗；於 `/player` 加入帶當前秒數的 `📝 記筆記` 面板。
+- **`TECHNICAL_DOCS.md`**：同步更新筆記 REST API 與 11 個 MCP Tools 規格。
+
+## 2. 驗證結果
+- 執行 `.venv/bin/python -m unittest test_server.py -v`：**11 項測試全數通過 (`OK`)**（含新增的 `test_cooking_notes_voice_and_api_flow`）。
+
+
+---
+
+# 執行報告 (Report) - 啟動 YesChef 全套服務進行做菜筆記實機測試 (2026-12-17)
+
+## 1. 服務啟動狀態
+三大常駐服務皆已重新啟動並驗證上線：
+1. **`share_bridge_server.py`**：PID `7076`，監聽 `http://0.0.0.0:8000`
+2. **`mcp_pipe.py`**：已連上小智 AI 雲端 MCP 接入點並拉起最新版 `youtube_server.py`（PID `7176`，含 11 個 MCP Tools）
+3. **`ngrok http 8000`**：公開網址 `https://a1fe-219-91-53-106.ngrok-free.app`
+   - **食譜影片資料庫（檢視筆記與管理）**：`https://a1fe-219-91-53-106.ngrok-free.app/library`
+   - **手機同步播放器（帶秒數記筆記）**：`https://a1fe-219-91-53-106.ngrok-free.app/player`
+   - **手機分享捷徑端點**：`https://a1fe-219-91-53-106.ngrok-free.app/api/share`
+
+
+---
+
+# 執行報告 (Report) - 做菜筆記自動對應影片暫停／停止時間點 (2026-12-17)
+
+## 1. 功能實作與運作機制
+- **`recipe_state.py`**：新增 `playback_status`（記錄 `video_id`、`current_time_sec`、`player_state` 與 `updated_at`）與 `update_playback_status()`。
+- **`share_bridge_server.py`**：
+  - 新增 `POST /api/phone/playback` 接收 `/player` 即時回報的播放器狀態與秒數。
+  - `/player` 於使用者按下暫停 (`PAUSED`)、影片結束 (`ENDED`)、跳轉或播放中（每 4.5 秒）自動回報秒數；點開 `📝 記筆記` 會顯示目前鎖定的影片停止時間，並支援從網址 `?t=<秒數>` 直接跳段開啟。
+  - `/library` 筆記面板內的 `⏱ MM:SS` 標籤改為可點擊連結，點擊後直接開啟 `/player?t=<秒數>` 跳至該停止畫面。
+- **`youtube_server.py`**：`add_cooking_note()` 在未手動指定 `video_timestamp` 時，會自動讀取 `playback_status.current_time_sec`（標註 `player_stopped_time` 或 `player_current_time`），讓小智語音記筆記直接綁定影片當下停止的時間點。
+
+## 2. 驗證與服務狀態
+- 執行 `.venv/bin/python -m unittest test_server.py -v`：**11 項測試全數通過 (`OK`)**（含 `POST /api/phone/playback` 與語音筆記自動綁定 `02:25` 驗證）。
+- 已重啟 `share_bridge_server.py`（PID `7691`）與 `mcp_pipe.py`（PID `7700`），`ngrok` 維持原公開網址 `https://a1fe-219-91-53-106.ngrok-free.app` 不變。
+
+
+---
+
+# 執行報告 (Report) - 提交做菜筆記與影片停止時間自動綁定功能至本地 Git (2026-12-17)
+
+## 1. Git 提交內容
+- 納入提交檔案：`video_library.py`、`recipe_state.py`、`share_bridge_server.py`、`youtube_server.py`、`test_server.py`、`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`。
+- 本次提交包含 `cooking_notes` 關聯資料表、`/library` 與 `/player` 筆記介面、小智語音筆記 MCP 工具、`POST /api/phone/playback` 暫停/停止時間回報，以及 11/11 通過的單元測試。

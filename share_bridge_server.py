@@ -371,6 +371,27 @@ async def handle_phone_control(request: Request) -> JSONResponse:
     )
 
 
+async def handle_phone_playback(request: Request) -> JSONResponse:
+    """
+    Receive current/paused/stopped timestamp from the mobile /player browser so Xiaozhi
+    voice notes can automatically bind to the video's stopped time.
+    """
+    try:
+        body = json.loads((await request.body()).decode("utf-8", errors="ignore") or "{}")
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON body"}, status_code=400)
+
+    current_time_sec = float(body.get("current_time_sec", 0.0) or 0.0)
+    player_state = str(body.get("player_state", "paused")).strip().lower() or "paused"
+    video_id = body.get("video_id")
+    playback = recipe_state.update_playback_status(
+        current_time_sec=current_time_sec,
+        player_state=player_state,
+        video_id=str(video_id).strip() if video_id else None,
+    )
+    return JSONResponse({"ok": True, "playback_status": playback})
+
+
 async def handle_phone_websocket(websocket: WebSocket) -> None:
     """
     Real-time WebSocket endpoint (/api/phone/ws) for the Mobile Companion Player (/player).
@@ -505,7 +526,16 @@ async def handle_player_page(request: Request) -> HTMLResponse:
       <button class="btn" onclick="localTogglePlay()">⏯ 播放/暫停</button>
       <button class="btn" onclick="localRelativeSeek(10)">⏩ +10s</button>
       <a id="openYtAppBtn" class="btn btn-yt" href="https://www.youtube.com" target="_blank" rel="noopener">↗ 在 YouTube App 開啟此秒數</a>
+      <button class="btn btn-confirm" onclick="toggleNoteBox()">📝 記筆記</button>
+      <a class="btn" href="/library">📚 影片庫</a>
       <a class="btn" href="/">⚙️ 控制台</a>
+    </div>
+    <div id="notePanel" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid #1e293b;">
+      <div id="noteTsHint" style="font-size:0.8rem;color:#60a5fa;margin-bottom:6px;font-weight:600;">⏱ 將自動對應影片停止時間</div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input id="playerNoteInput" type="text" placeholder="輸入做菜筆記（自動記錄目前暫停/停止秒數）..." style="flex:1;padding:9px 12px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:0.9rem;" />
+        <button class="btn btn-confirm" onclick="savePlayerNote()">💾 儲存</button>
+      </div>
     </div>
   </div>
 
@@ -521,7 +551,44 @@ async def handle_player_page(request: Request) -> HTMLResponse:
     let snippets = [];
     let lastExecutedSeq = 0;
     let initializedSeq = false;
-    let pendingSeekSeconds = null;
+    let pendingSeekSeconds = (() => {
+      const t = new URLSearchParams(window.location.search).get('t');
+      return t !== null && !isNaN(Number(t)) ? Math.max(0, Number(t)) : null;
+    })();
+    let lastReportedState = '';
+    let lastReportTimeMs = 0;
+
+    async function reportPlaybackStatus(stateName, explicitSec = null) {
+      if (!currentVideoId) return;
+      const sec = explicitSec !== null
+        ? Math.max(0, Number(explicitSec) || 0)
+        : (player && playerReady && typeof player.getCurrentTime === 'function'
+            ? Math.max(0, Number(player.getCurrentTime() || 0))
+            : 0);
+      lastReportedState = stateName;
+      lastReportTimeMs = Date.now();
+      try {
+        await fetch('/api/phone/playback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+          body: JSON.stringify({
+            video_id: currentVideoId,
+            current_time_sec: sec,
+            player_state: stateName
+          })
+        });
+      } catch (e) {}
+    }
+
+    function updateNoteTsHint(stateLabel = '') {
+      const hint = document.getElementById('noteTsHint');
+      if (!hint) return;
+      const sec = (player && playerReady && typeof player.getCurrentTime === 'function')
+        ? Math.max(0, Number(player.getCurrentTime() || 0))
+        : 0;
+      const suffix = stateLabel ? ` (${stateLabel})` : '';
+      hint.textContent = `⏱ 將自動對應影片時間：${formatMMSS(sec)}${suffix}`;
+    }
 
     function formatMMSS(sec) {
       const s = Math.max(0, Math.floor(sec || 0));
@@ -576,6 +643,14 @@ async def handle_player_page(request: Request) -> HTMLResponse:
           onStateChange: (e) => {
             if (e.data === YT.PlayerState.PLAYING) {
               document.getElementById('unlockBanner').style.display = 'none';
+              reportPlaybackStatus('playing');
+              updateNoteTsHint('播放中');
+            } else if (e.data === YT.PlayerState.PAUSED) {
+              reportPlaybackStatus('paused');
+              updateNoteTsHint('已暫停');
+            } else if (e.data === YT.PlayerState.ENDED) {
+              reportPlaybackStatus('ended');
+              updateNoteTsHint('已結束');
             }
           }
         }
@@ -611,6 +686,53 @@ async def handle_player_page(request: Request) -> HTMLResponse:
         headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
         body: JSON.stringify({ accept: true })
       });
+    }
+
+    function toggleNoteBox() {
+      const panel = document.getElementById('notePanel');
+      panel.style.display = panel.style.display === 'none' ? 'block' : 'none';
+      if (panel.style.display === 'block') {
+        const st = (player && playerReady && typeof player.getPlayerState === 'function')
+          ? player.getPlayerState()
+          : -1;
+        const label = st === YT.PlayerState.PAUSED ? '已暫停' : (st === YT.PlayerState.PLAYING ? '播放中' : '目前位置');
+        updateNoteTsHint(label);
+        document.getElementById('playerNoteInput').focus();
+      }
+    }
+
+    async function savePlayerNote() {
+      if (!currentVideoId) {
+        showToast('⚠️ 目前尚未載入食譜影片');
+        return;
+      }
+      const input = document.getElementById('playerNoteInput');
+      const content = input.value.trim();
+      if (!content) {
+        showToast('⚠️ 請先輸入筆記內容');
+        return;
+      }
+      const currentSec = (player && playerReady && typeof player.getCurrentTime === 'function')
+        ? Math.floor(player.getCurrentTime() || 0)
+        : null;
+      const res = await fetch(`/api/library/${encodeURIComponent(currentVideoId)}/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+        body: JSON.stringify({
+          content,
+          video_timestamp_sec: currentSec,
+          source: 'phone_player'
+        })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        input.value = '';
+        document.getElementById('notePanel').style.display = 'none';
+        const tsLabel = data.note && data.note.video_timestamp ? ` [${data.note.video_timestamp}]` : '';
+        showToast(`📝 已存入食譜筆記${tsLabel}：${content}`);
+      } else {
+        showToast('❌ 儲存筆記失敗：' + (data.error || '未知錯誤'));
+      }
     }
 
     function renderSnippets(list, description) {
@@ -660,6 +782,7 @@ async def handle_player_page(request: Request) -> HTMLResponse:
       } else {
         pendingSeekSeconds = sec;
       }
+      reportPlaybackStatus('playing', sec);
     }
 
     function handlePlayerCommand(cmd) {
@@ -775,12 +898,15 @@ async def handle_player_page(request: Request) -> HTMLResponse:
       } catch (e) {}
     }
 
-    // Highlight active transcript line during normal video playback
+    // Highlight active transcript line and keep backend playback_status fresh
     setInterval(() => {
       if (player && playerReady && typeof player.getPlayerState === 'function') {
         if (player.getPlayerState() === YT.PlayerState.PLAYING) {
           const cur = player.getCurrentTime() || 0;
           updateDeepLink(cur);
+          if (Date.now() - lastReportTimeMs >= 4500) {
+            reportPlaybackStatus('playing', cur);
+          }
         }
       }
     }, 1500);
@@ -876,6 +1002,66 @@ async def handle_library_delete(request: Request) -> JSONResponse:
     if not deleted:
         return JSONResponse({"ok": False, "error": "找不到該影片。"}, status_code=404)
     return JSONResponse({"ok": True, "video_id": video_id})
+
+
+async def handle_library_notes_list(request: Request) -> JSONResponse:
+    """List all cooking notes for a specific recipe video."""
+    video_id = request.path_params["video_id"]
+    notes = video_library.list_cooking_notes(video_id)
+    return JSONResponse({"ok": True, "video_id": video_id, "count": len(notes), "notes": notes})
+
+
+async def handle_library_notes_add(request: Request) -> JSONResponse:
+    """Add a cooking note linked to a specific recipe video (auto-enrolls active recipe if missing)."""
+    video_id = request.path_params["video_id"]
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body."}, status_code=400)
+
+    content = str(body.get("content") or body.get("note") or "").strip()
+    if not content:
+        return JSONResponse({"ok": False, "error": "請輸入做菜筆記內容 (content)。"}, status_code=400)
+
+    raw_ts = body.get("video_timestamp_sec")
+    ts_sec = None
+    if raw_ts is not None and str(raw_ts).strip() != "":
+        try:
+            ts_sec = float(raw_ts)
+        except ValueError:
+            ts_sec = youtube_server.parse_timestamp_to_seconds(str(raw_ts))
+    elif body.get("video_timestamp"):
+        ts_sec = youtube_server.parse_timestamp_to_seconds(str(body.get("video_timestamp")))
+
+    source = str(body.get("source") or "library_web").strip() or "library_web"
+    state = recipe_state.load_recipe_state()
+    fallback = state if state.get("video_id") == video_id else None
+
+    try:
+        note = video_library.add_cooking_note(
+            video_id=video_id,
+            content=content,
+            video_timestamp_sec=ts_sec,
+            source=source,
+            fallback_state=fallback,
+        )
+        return JSONResponse({"ok": True, "note": note}, status_code=201)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+async def handle_library_notes_delete(request: Request) -> JSONResponse:
+    """Delete a cooking note by its id."""
+    video_id = request.path_params["video_id"]
+    try:
+        note_id = int(request.path_params["note_id"])
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "Invalid note_id."}, status_code=400)
+
+    deleted = video_library.delete_cooking_note(note_id, video_id=video_id)
+    if not deleted:
+        return JSONResponse({"ok": False, "error": "找不到該筆做菜筆記。"}, status_code=404)
+    return JSONResponse({"ok": True, "note_id": note_id})
 
 
 async def handle_library_connect(request: Request) -> JSONResponse:
@@ -1056,6 +1242,24 @@ async def handle_library_page(request: Request) -> HTMLResponse:
 
   <div class="toast" id="toast"></div>
 
+  <!-- Cooking Notes Modal -->
+  <div id="notesModal" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,0.55);z-index:60;align-items:center;justify-content:center;padding:16px;">
+    <div style="background:#fff;border-radius:14px;max-width:560px;width:100%;max-height:86vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 20px 45px rgba(0,0,0,0.25);">
+      <div style="padding:14px 18px;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div id="notesModalTitle" style="font-weight:700;font-size:1rem;">📝 做菜筆記</div>
+        <button class="btn-ghost" onclick="closeNotesModal()" style="padding:5px 10px;">✕</button>
+      </div>
+      <div style="padding:14px 18px;border-bottom:1px solid #f1f5f9;background:#f8fafc;">
+        <div style="display:flex;gap:8px;margin-bottom:8px;">
+          <input id="noteContentInput" type="text" placeholder="寫下這次做的心得、火候或調味調整..." style="flex:1;" />
+          <input id="noteTsInput" type="text" placeholder="時間 (如 02:30)" style="width:120px;" />
+        </div>
+        <button class="btn-primary" onclick="submitLibraryNote()">➕ 新增筆記到此食譜</button>
+      </div>
+      <div id="notesListBox" style="padding:14px 18px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:8px;">讀取中...</div>
+    </div>
+  </div>
+
   <script>
     const baseHeaders = {'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true'};
     let currentCategory = 'all';
@@ -1151,12 +1355,14 @@ async def handle_library_page(request: Request) -> HTMLResponse:
             <div class="badges">
               <span class="badge badge-cat">🏷️ ${escapeHtml(v.category)}</span>
               ${subtitleBadge(v)}
-              ${v.has_description_recipe ? '<span class="badge badge-desc">📝 資訊欄有說明</span>' : ''}
+              <span class="badge badge-desc">📝 ${v.cooking_note_count || 0} 則筆記</span>
+              ${v.has_description_recipe ? '<span class="badge badge-desc">📄 資訊欄有說明</span>' : ''}
             </div>
             ${v.notes ? `<div class="meta">📌 ${escapeHtml(v.notes)}</div>` : ''}
             <div class="actions">
               <button class="btn-direct" onclick="connectVideo('${escapeHtml(v.video_id)}', 'direct')">⚡ 直接串接</button>
               <button class="btn-core" onclick="connectVideo('${escapeHtml(v.video_id)}', 'core_s3')">📺 傳送 CoreS3</button>
+              <button class="btn-ghost" onclick="openNotesModal('${escapeHtml(v.video_id)}', '${escapeHtml(v.title)}')" title="做菜筆記">📝 筆記</button>
               <button class="btn-ghost" onclick="recheckSubtitles('${escapeHtml(v.video_id)}')" title="重新偵測字幕">🔄</button>
               <button class="btn-ghost" onclick="editCategory('${escapeHtml(v.video_id)}', '${escapeHtml(v.category)}')" title="修改分類">🏷️</button>
               <button class="btn-danger" onclick="deleteVideo('${escapeHtml(v.video_id)}')" title="刪除">🗑️</button>
@@ -1253,6 +1459,87 @@ async def handle_library_page(request: Request) -> HTMLResponse:
       const data = await res.json();
       if (data.ok) {
         showToast('🗑️ 已移除影片');
+        loadLibrary();
+      }
+    }
+
+    let activeNotesVideoId = null;
+
+    function sourceLabel(src) {
+      if (src === 'xiaozhi_voice') return '🗣️ 小智語音';
+      if (src === 'phone_player') return '📱 播放器';
+      return '💻 網頁';
+    }
+
+    async function openNotesModal(videoId, title) {
+      activeNotesVideoId = videoId;
+      document.getElementById('notesModalTitle').textContent = `📝 做菜筆記 — ${title}`;
+      document.getElementById('notesModal').style.display = 'flex';
+      await loadVideoNotes();
+    }
+
+    function closeNotesModal() {
+      document.getElementById('notesModal').style.display = 'none';
+      activeNotesVideoId = null;
+    }
+
+    async function loadVideoNotes() {
+      if (!activeNotesVideoId) return;
+      const box = document.getElementById('notesListBox');
+      const res = await fetch(`/api/library/${encodeURIComponent(activeNotesVideoId)}/notes`, {headers: baseHeaders});
+      const data = await res.json();
+      const notes = data.notes || [];
+      if (!notes.length) {
+        box.innerHTML = `<div style="color:var(--muted);text-align:center;padding:18px 0;">這道食譜還沒有做菜筆記。可在上方輸入，或直接對小智說「幫我記筆記...」。</div>`;
+        return;
+      }
+      box.innerHTML = notes.map(n => `
+        <div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;background:#fff;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:0.78rem;color:#64748b;">
+            <div>
+              <span>${sourceLabel(n.source)}</span>
+              ${n.video_timestamp ? `<a href="/player?t=${Math.floor(n.video_timestamp_sec || 0)}" style="margin-left:6px;background:#dbeafe;color:#1d4ed8;padding:2px 6px;border-radius:4px;font-weight:700;text-decoration:none;" title="在播放器跳至此時間點">⏱ ${escapeHtml(n.video_timestamp)}</a>` : ''}
+              <span style="margin-left:6px;">${escapeHtml(n.created_at_display || '')}</span>
+            </div>
+            <button class="btn-danger" onclick="deleteLibraryNote(${n.id})" style="padding:3px 8px;font-size:0.75rem;">刪除</button>
+          </div>
+          <div style="font-size:0.93rem;line-height:1.45;color:#0f172a;">${escapeHtml(n.content)}</div>
+        </div>
+      `).join('');
+    }
+
+    async function submitLibraryNote() {
+      if (!activeNotesVideoId) return;
+      const content = document.getElementById('noteContentInput').value.trim();
+      const ts = document.getElementById('noteTsInput').value.trim();
+      if (!content) { showToast('請先輸入筆記內容'); return; }
+      const res = await fetch(`/api/library/${encodeURIComponent(activeNotesVideoId)}/notes`, {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({content, video_timestamp: ts, source: 'library_web'})
+      });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById('noteContentInput').value = '';
+        document.getElementById('noteTsInput').value = '';
+        showToast('✅ 已新增做菜筆記');
+        await loadVideoNotes();
+        loadLibrary();
+      } else {
+        showToast('❌ ' + (data.error || '新增失敗'));
+      }
+    }
+
+    async function deleteLibraryNote(noteId) {
+      if (!activeNotesVideoId) return;
+      const res = await fetch(`/api/library/${encodeURIComponent(activeNotesVideoId)}/notes/${noteId}`, {
+        method: 'DELETE',
+        headers: baseHeaders
+      });
+      const data = await res.json();
+      if (data.ok) {
+        showToast('🗑️ 已刪除筆記');
+        await loadVideoNotes();
         loadLibrary();
       }
     }
@@ -1378,11 +1665,15 @@ routes = [
     Route("/api/library/{video_id}", endpoint=handle_library_delete, methods=["DELETE"]),
     Route("/api/library/{video_id}/check-subtitles", endpoint=handle_library_check_subtitles, methods=["POST"]),
     Route("/api/library/{video_id}/connect", endpoint=handle_library_connect, methods=["POST"]),
+    Route("/api/library/{video_id}/notes", endpoint=handle_library_notes_list, methods=["GET"]),
+    Route("/api/library/{video_id}/notes", endpoint=handle_library_notes_add, methods=["POST"]),
+    Route("/api/library/{video_id}/notes/{note_id}", endpoint=handle_library_notes_delete, methods=["DELETE"]),
     Route("/api/m5/poll", endpoint=handle_m5_poll, methods=["GET"]),
     Route("/api/m5/confirm", endpoint=handle_m5_confirm, methods=["POST"]),
     WebSocketRoute("/api/m5/ws", endpoint=handle_m5_websocket),
     Route("/api/phone/state", endpoint=handle_phone_state, methods=["GET"]),
     Route("/api/phone/control", endpoint=handle_phone_control, methods=["POST"]),
+    Route("/api/phone/playback", endpoint=handle_phone_playback, methods=["POST"]),
     WebSocketRoute("/api/phone/ws", endpoint=handle_phone_websocket),
 ]
 

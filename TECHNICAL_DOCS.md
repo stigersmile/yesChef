@@ -221,6 +221,9 @@ stateDiagram-v2
 | `DELETE /api/library/{video_id}` | 移除資料庫影片 | — | 從 SQLite 移除指定 `video_id`。 |
 | `POST /api/library/{video_id}/check-subtitles` | 重新探測字幕可用性 | — | 即時重新檢查該影片的字幕類型與可用語系清單。 |
 | `POST /api/library/{video_id}/connect` | 從資料庫選片並串接 | JSON: `{"mode": "direct" \| "core_s3"}` | `direct`（預設）：直接載入逐字稿進入 `ACTIVE` 並推播手機 `/player`；`core_s3`：進入 `PENDING_CONFIRM` 並推播 CoreS3 確認。 |
+| `GET /api/library/{video_id}/notes` | 查詢食譜做菜筆記 | — | 回傳該食譜的歷次做菜筆記清單（含 `[MM:SS]` 時間點、來源與建立時間）。 |
+| `POST /api/library/{video_id}/notes` | 新增做菜筆記 | JSON: `{"content": "...", "video_timestamp_sec": 80, "source": "phone_player"}` | 寫入 SQLite `cooking_notes` 關聯表（若食譜尚未收錄則自動補建）。 |
+| `DELETE /api/library/{video_id}/notes/{note_id}` | 刪除單筆做菜筆記 | — | 移除指定 `note_id` 的筆記紀錄。 |
 | `GET /api/m5/poll` | M5Stack CoreS3 輪詢狀態 | — | 回傳 `status`, `video_id`, `title`, `prompt_message`, `updated_at` 等精簡 JSON。 |
 | `POST /api/m5/confirm` | 確認或取消串接食譜 | JSON: `{"accept": true}` 或 Query `?accept=true` | 呼叫 `youtube_server.confirm_recipe_connection()`，狀態轉為 `ACTIVE` 並廣播給 M5 與手機端。 |
 | `GET /api/phone/state` | 手機播放器狀態備援輪詢 | — | 回傳完整 `snippets`, `description`, `status`, `player_command`。 |
@@ -263,7 +266,7 @@ stateDiagram-v2
 
 基於 `FastMCP("youtube-mcp")` 實作，透過標準輸入輸出 (`stdio`) 提供 JSON-RPC 工具介面。
 
-### 4.1 MCP Tools 清單（共 9 項）
+### 4.1 MCP Tools 清單（共 11 項）
 
 | 工具名稱 (`@mcp.tool`) | 參數 | 功能與回傳行為 |
 | :--- | :--- | :--- |
@@ -274,6 +277,8 @@ stateDiagram-v2
 | `control_recipe_video_playback` | `command: str = "pause"`, `seconds_offset: int = 10` | 語音控制手機播放器：`pause`（暫停）、`play`（繼續）、`rewind`（倒退 N 秒）、`forward`（快轉 N 秒）。 |
 | `list_saved_recipes` | `category: str = ""`, `only_with_subtitles: bool = False` | 查詢 SQLite 食譜資料庫（`video_library.db`）已存影片，支援分類與字幕篩選，回傳影片清單、分類與字幕統計。 |
 | `connect_saved_recipe` | `video_id_or_title: str` | 依影片 ID 或標題關鍵字從 SQLite 資料庫選片並一鍵串接，自動載入逐字稿進入 `ACTIVE` 狀態供語音問答。 |
+| `add_cooking_note` | `note: str`, `video_timestamp: str = ""`, `video_id_or_title: str = ""` | 語音將做菜心得或調味微調寫入目前 `ACTIVE`（或指定）食譜的 `cooking_notes` 資料表（未收錄影片會自動補建）。 |
+| `get_cooking_notes` | `video_id_or_title: str = ""` | 讀取目前 `ACTIVE`（或指定）食譜的所有歷史做菜筆記，供語音回顧。 |
 | `search_youtube_videos` | `search_term: str`, `num_videos: int = 5` | 呼叫 YouTube Data API v3 搜尋影片並批次補齊觀看數、按讚數、片長等統計元數據（上限 50 筆）。 |
 | `get_youtube_transcript` | `video_url_or_title: str` | 支援網址、11 碼 Video ID 或影片標題（自動搜尋第一筆）擷取帶 `[MM:SS]` 時間軸的逐字稿。 |
 

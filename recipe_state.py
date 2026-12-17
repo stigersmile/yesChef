@@ -37,6 +37,12 @@ def _default_state() -> Dict[str, Any]:
             "video_id": None,
             "issued_at": 0.0,
         },
+        "playback_status": {
+            "video_id": None,
+            "current_time_sec": 0.0,
+            "player_state": "idle",
+            "updated_at": 0.0,
+        },
     }
 
 
@@ -176,6 +182,28 @@ def record_player_command(
     state["player_command"] = cmd
     save_recipe_state(state)
     return cmd
+
+
+def update_playback_status(
+    current_time_sec: float,
+    player_state: str = "paused",
+    video_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Persist the mobile player's current/stopped timestamp and playback state so Xiaozhi voice
+    cooking notes can automatically bind to the exact paused/stopped video timestamp.
+    """
+    state = load_recipe_state()
+    target_vid = video_id or state.get("video_id")
+    playback = {
+        "video_id": target_vid,
+        "current_time_sec": max(0.0, float(current_time_sec or 0.0)),
+        "player_state": (player_state or "paused").strip().lower(),
+        "updated_at": time.time(),
+    }
+    state["playback_status"] = playback
+    save_recipe_state(state)
+    return playback
 
 
 def clear_recipe_state(reason: str = "已取消串接食譜影片。") -> Dict[str, Any]:
