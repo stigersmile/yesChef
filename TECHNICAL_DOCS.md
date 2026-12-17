@@ -1,26 +1,49 @@
 # YesChef 系統技術文件 (Technical Documentation)
 
-> **版本**：v1.2（含手機 WebSocket 同步播放器 `/player` 與語音時間軸跳轉控制）  
-> **最後更新**：2026-12-03  
+> **版本**：v1.3（含 SQLite 食譜影片資料庫 `/library`、手機 WebSocket 同步播放器 `/player` 與語音時間軸跳轉控制）  
+> **最後更新**：2026-12-16  
 > **適用對象**：後端開發者、IoT 韌體工程師、MCP / AI Agent 開發與維運人員
 
 ---
 
-## 1. 系統概述與整體架構
+## 1. 系統概述與整體運作流程
 
-**YesChef** 是一套跨端整合的智慧廚房語音輔助系統，串聯 **手機端（分享與同步播放）**、**本地橋接伺服器與狀態機**、**Model Context Protocol (MCP) 伺服器**、**小智 AI 雲端接入點** 以及 **M5Stack CoreS3 (ESP32-S3)** 硬體裝置。
+**YesChef** 是一套跨端整合的智慧廚房語音輔助系統，串聯 **手機端（即時分享、影片庫管理與同步播放）**、**本地橋接伺服器與 SQLite 食譜資料庫**、**Model Context Protocol (MCP) 伺服器**、**小智 AI 雲端接入點** 以及 **M5Stack CoreS3 (ESP32-S3)** 硬體裝置。
 
-核心使用情境如下：
-1. 使用者在手機 YouTube App 點擊「分享」，透過捷徑將食譜影片連結發送至後端。
-2. M5Stack CoreS3 收到通知（透過螢幕觸控或小智語音）確認是否串接食譜資訊；確認後系統自動擷取帶 `[MM:SS]` 時間軸的逐字稿（或資訊欄食譜說明）。
-3. 料理過程中，使用者雙手免碰手機，直接對小智 AI 語音詢問食材比例、火候步驟，或下達「跳到慢燉那一段」、「暫停影片」、「倒退 10 秒」，系統即透過 WebSocket 即時驅動手機上的 `/player` 同步播放器跳轉播放。
+### 1.1 目前整體運作流程（五階段雙軌入口）
 
-### 1.1 系統拓樸架構圖
+```mermaid
+flowchart TD
+    S0["階段 0：電腦啟動 3 個常駐服務\nshare_bridge_server (:8000) + ngrok + mcp_pipe ⇄ 小智雲端"]
+    S1A["階段 1A（即時分享軌）：📱 手機 YouTube 按『分享』\nPOST /api/share → 狀態轉 PENDING_CONFIRM\n→ M5Stack 觸控 YES 或小智語音確認"]
+    S1B["階段 1B（食譜資料庫軌）：📚 /library 或小智語音選片\n預存分類 + 字幕偵測 (SQLite video_library.db)\n→ /api/library/{id}/connect 或 connect_saved_recipe()"]
+    S2["階段 2：載入食譜內容（狀態轉 ACTIVE）\n抓取帶 [MM:SS] 逐字稿（無字幕自動降級抓資訊欄 description）\n→ 原子寫入 active_recipe.json 並同步推播 CoreS3 與手機 /player"]
+    S3["階段 3：🗣️ 料理過程語音問答\n對小智問食材/步驟 → query_active_recipe_step (±2 句視窗檢索)\n→ 小智語音回答並報出 [MM:SS] 時間點"]
+    S4["階段 4：🎬 語音驅動手機跳轉與播放控制\n對小智說『跳到慢燉那段 / 暫停 / 倒退 10 秒』\n→ seek_recipe_video() → POST /api/phone/control\n→ WSS /api/phone/ws 推播手機 /player → player.seekTo()"]
+
+    S0 --> S1A
+    S0 --> S1B
+    S1A --> S2
+    S1B --> S2
+    S2 --> S3 --> S4
+    S4 -.->|"繼續問下一步或從 /library 換新食譜"| S3
+```
+
+1. **階段 0（啟動常駐服務）**：本地主機同時啟動 `share_bridge_server.py` (Port `8000`)、`ngrok` (公開 HTTPS/WSS) 與 `mcp_pipe.py`（自動拉起 `youtube_server.py` 並連線小智雲端）。
+2. **階段 1（雙軌選擇食譜影片）**：
+   - **軌跡 A（手機即時分享）**：手機 YouTube App 透過捷徑發送 `POST /api/share`，進入 `PENDING_CONFIRM`，再由 M5Stack CoreS3 觸控 `[YES]` 或小智語音確認。
+   - **軌跡 B（預存食譜資料庫）**：平時先在 `/library`（或 `POST /api/library`）存入影片，系統自動分類（9 種料理分類）並預先探測字幕狀態（人工字幕 `manual` / 自動字幕 `auto` / 無字幕 `none`）；料理時於 `/library` 一鍵直連（`mode="direct"`）或對小智說「列出我的食譜 / 幫我串接某道菜」（`list_saved_recipes` → `connect_saved_recipe`）。
+3. **階段 2（擷取逐字稿並同步狀態）**：自動抓取帶 `[MM:SS]` 時間軸逐字稿（若為純配樂無字幕影片則自動降級使用資訊欄 `description`），原子寫入 `active_recipe.json` 並進入 `ACTIVE`，同步通知 CoreS3 與 `/player`。
+4. **階段 3（雙手免碰語音問答）**：透過 `query_active_recipe_step` 以 `±2` 句上下文視窗（或全文兜底）回答食材比例、火候與時間點。
+5. **階段 4（語音驅動手機跳轉播放）**：透過 `seek_recipe_video`（支援秒數、`MM:SS`、中文口語時間或關鍵字/章節）與 `control_recipe_video_playback`（暫停、繼續、倒退、快轉），經本機 `/api/phone/control` 與 `WSS /api/phone/ws` 毫秒級驅動手機 `/player` 執行 `player.seekTo()`。
+
+### 1.2 系統拓樸架構圖
 
 ```mermaid
 flowchart LR
     subgraph Mobile["📱 手機端 (iOS / Android)"]
         Share["YouTube 分享捷徑\n(HTTP POST /api/share)"]
+        LibraryUI["食譜影片資料庫 (/library)\n分類 / 字幕標示 / 一鍵串接"]
         Player["同步播放器網頁 (/player)\nYouTube IFrame API + WS"]
     end
 
@@ -30,8 +53,9 @@ flowchart LR
 
     subgraph LocalHost["💻 本地主機 (macOS / Linux)"]
         Bridge["share_bridge_server.py\n(Starlette + Uvicorn :8000)"]
+        LibDB[("video_library.db\nSQLite 食譜影片庫")]
         State[("active_recipe.json\nAtomic File IPC")]
-        MCP["youtube_server.py\n(FastMCP stdio Server)"]
+        MCP["youtube_server.py\n(FastMCP 9 Tools)"]
         Pipe["mcp_pipe.py\n(stdio ⇄ WSS 非同步管線)"]
     end
 
@@ -41,8 +65,11 @@ flowchart LR
     end
 
     Share -->|HTTPS POST| Ngrok
+    LibraryUI <-->|HTTPS REST| Ngrok
     Player <-->|WSS /api/phone/ws| Ngrok
     Ngrok <--> Bridge
+    Bridge <-->|SQLite CRUD| LibDB
+    MCP <-->|查詢/選片| LibDB
     Bridge <-->|Atomic Read/Write| State
     MCP <-->|Atomic Read/Write| State
     MCP -->|POST 127.0.0.1:8000/api/phone/control| Bridge
@@ -52,25 +79,27 @@ flowchart LR
     M5 <-->|LAN HTTP Poll / WS| Bridge
 ```
 
-### 1.2 端到端互動時序圖 (End-to-End Sequence Diagram)
+### 1.3 端到端互動時序圖 (End-to-End Sequence Diagram)
 
 ```mermaid
 sequenceDiagram
-    participant Phone as 📱 手機 (捷徑 & /player)
+    participant Phone as 📱 手機 (捷徑 / /library / /player)
     participant Bridge as 🌐 share_bridge_server (:8000)
+    participant LibDB as 📚 video_library.db
     participant State as 💾 active_recipe.json
     participant MCP as 🧠 youtube_server.py (MCP)
     participant Pipe as 🔌 mcp_pipe.py ⇄ 小智雲端
     participant M5 as 📟 M5Stack CoreS3
 
-    Note over Phone,M5: 階段 1：手機分享食譜連結
-    Phone->>Bridge: HTTPS POST /api/share (via ngrok)
+    Note over Phone,M5: 階段 1A：手機即時分享 (或 1B：從 /library / 小智語音選片)
+    Phone->>Bridge: HTTPS POST /api/share (或 POST /api/library/{id}/connect)
+    Bridge->>LibDB: (若為資料庫模式) 讀取已分類與字幕偵測之影片資訊
     Bridge->>State: set_pending_recipe() [status=PENDING_CONFIRM]
     Bridge-->>M5: WS ask_confirm / Poll 偵測新影片
-    Bridge-->>Phone: WS state_sync (/player 同步顯示待確認)
+    Bridge-->>Phone: WS state_sync (/player 同步更新)
 
-    Note over Phone,M5: 階段 2：雙模態確認串接（螢幕觸控 或 小智語音）
-    M5->>Pipe: 語音「好，幫我串接」 (或觸控 POST /api/m5/confirm)
+    Note over Phone,M5: 階段 2：確認串接（螢幕觸控 / 小智語音 / 資料庫直連）
+    M5->>Pipe: 語音「好，幫我串接」(或語音呼叫 connect_saved_recipe)
     Pipe->>MCP: confirm_recipe_connection(accept=True)
     MCP->>State: set_active_recipe() [寫入時間軸逐字稿, status=ACTIVE]
 
@@ -90,18 +119,19 @@ sequenceDiagram
     Phone->>Phone: YouTube IFrame API: player.seekTo(150, true)
 ```
 
-### 1.3 專案檔案結構與職責
+### 1.4 專案檔案結構與職責
 
 | 檔案路徑 | 語言 / 框架 | 核心職責 |
 | :--- | :--- | :--- |
-| `youtube_server.py` | Python / FastMCP | MCP 核心伺服器，註冊 7 個 MCP Tools 與 2 個 Prompts，負責 YouTube 搜尋、逐字稿擷取、步驟檢索與手機影片跳段控制。 |
-| `share_bridge_server.py` | Python / Starlette + Uvicorn | HTTP REST API、M5Stack 與手機 WebSocket 推播伺服器，並內建 `/` 測試控制台與 `/player` 手機同步播放器。 |
+| `youtube_server.py` | Python / FastMCP | MCP 核心伺服器，註冊 **9 個 MCP Tools** 與 2 個 Prompts，負責 YouTube 搜尋、逐字稿擷取、食譜資料庫選片、步驟檢索與手機影片跳段控制。 |
+| `share_bridge_server.py` | Python / Starlette + Uvicorn | HTTP REST API、M5Stack 與手機 WebSocket 推播伺服器，內建 `/` 測試控制台、`/library` 影片資料庫管理頁與 `/player` 手機同步播放器。 |
+| `video_library.py` | Python / SQLite3 | 持久化 YouTube 食譜影片資料庫（`video_library.db`），提供 9 種預設料理分類、免下載全文之字幕可用性探測 (`manual`/`auto`/`none`) 與關鍵字查詢。 |
 | `recipe_state.py` | Python / Stdlib | 跨程序共享狀態機 (`IDLE` / `PENDING_CONFIRM` / `ACTIVE`)、原子檔案寫入、播放器控制序號管理與滑動視窗片段搜尋。 |
 | `mcp_pipe.py` | Python / asyncio + websockets | 將本地 `stdio` MCP Server 雙向橋接至小智 AI 雲端 `wss://` 接入點，具備斷線指數退避重連。 |
 | `m5stack_cores3/cores3_yeschef.ino` | C++ / Arduino (M5Unified) | M5Stack CoreS3 實體觸控螢幕與喇叭提示音韌體，支援輪詢 `/api/m5/poll` 與觸控回傳 `/api/m5/confirm`。 |
-| `test_server.py` | Python / unittest + TestClient | 離線單元與端到端整合測試套件（驗證分享、確認、MCP 工具註冊、時間解析與 WebSocket 跳轉）。 |
+| `test_server.py` | Python / unittest + TestClient | 離線單元與端到端整合測試套件（驗證分享、確認、影片庫 CRUD、MCP 工具註冊、時間解析與 WebSocket 跳轉）。 |
 | `simulate_flow.py` | Python | 免硬體、免外網的三步驟完整流程終端模擬腳本。 |
-| `.env` / `.env.example` | Env | 儲存 `YOUTUBE_API_KEY` 與 `MCP_ENDPOINT`（`.env` 已由 `.gitignore` 排除）。 |
+| `.env` / `.env.example` | Env | 儲存 `YOUTUBE_API_KEY` 與 `MCP_ENDPOINT`（`.env`、`active_recipe.json` 與 `*.db` 已由 `.gitignore` 排除）。 |
 
 ---
 
@@ -181,9 +211,16 @@ stateDiagram-v2
 
 | 方法與路徑 | 用途 | 請求格式 | 回應重點 |
 | :--- | :--- | :--- | :--- |
-| `GET /` | 內建 Web 測試控制台 | — | HTML 頁面（提供 `/player` 入口、模擬分享、確認與秒數推播測試） |
+| `GET /` | 內建 Web 測試控制台 | — | HTML 頁面（提供 `/library`、`/player` 入口、模擬分享、確認與秒數推播測試） |
+| `GET /library` | 食譜影片資料庫管理介面 | — | HTML 頁面（新增影片、9 種分類篩選、字幕狀態標示、重測字幕、一鍵直連或推播 CoreS3） |
 | `GET /player` | 手機語音同步播放器 | — | 暗色系行動版 HTML（內嵌 YouTube IFrame API + 互動逐字稿） |
 | `POST /api/share` | 手機分享食譜影片入口 | 支援 4 種格式：<br>1. JSON: `{"url": "...", "title": "..."}`<br>2. Form: `url=...`<br>3. 純文字夾帶網址<br>4. Query: `?url=...` | 解析 11 碼 Video ID，抓取標題（API 或免金鑰 oEmbed），切換為 `PENDING_CONFIRM` 並推播給 M5Stack 與 `/player`。 |
+| `GET /api/library` | 查詢資料庫影片清單 | Query: `?category=&subtitle=&q=` | 回傳篩選後的影片清單、分類列表與字幕統計 (`stats`)。 |
+| `POST /api/library` | 存入影片並探測字幕 | JSON: `{"url": "...", "category": "家常菜", "notes": "", "check_subtitles": true}` | 解析影片元數據與字幕類型（`manual`/`auto`/`none`）後寫入 SQLite `video_library.db`。 |
+| `PATCH /api/library/{video_id}` | 更新分類或備註 | JSON: `{"category": "...", "notes": "..."}` | 更新指定影片的分類與個人筆記。 |
+| `DELETE /api/library/{video_id}` | 移除資料庫影片 | — | 從 SQLite 移除指定 `video_id`。 |
+| `POST /api/library/{video_id}/check-subtitles` | 重新探測字幕可用性 | — | 即時重新檢查該影片的字幕類型與可用語系清單。 |
+| `POST /api/library/{video_id}/connect` | 從資料庫選片並串接 | JSON: `{"mode": "direct" \| "core_s3"}` | `direct`（預設）：直接載入逐字稿進入 `ACTIVE` 並推播手機 `/player`；`core_s3`：進入 `PENDING_CONFIRM` 並推播 CoreS3 確認。 |
 | `GET /api/m5/poll` | M5Stack CoreS3 輪詢狀態 | — | 回傳 `status`, `video_id`, `title`, `prompt_message`, `updated_at` 等精簡 JSON。 |
 | `POST /api/m5/confirm` | 確認或取消串接食譜 | JSON: `{"accept": true}` 或 Query `?accept=true` | 呼叫 `youtube_server.confirm_recipe_connection()`，狀態轉為 `ACTIVE` 並廣播給 M5 與手機端。 |
 | `GET /api/phone/state` | 手機播放器狀態備援輪詢 | — | 回傳完整 `snippets`, `description`, `status`, `player_command`。 |
@@ -226,7 +263,7 @@ stateDiagram-v2
 
 基於 `FastMCP("youtube-mcp")` 實作，透過標準輸入輸出 (`stdio`) 提供 JSON-RPC 工具介面。
 
-### 4.1 MCP Tools 清單（共 7 項）
+### 4.1 MCP Tools 清單（共 9 項）
 
 | 工具名稱 (`@mcp.tool`) | 參數 | 功能與回傳行為 |
 | :--- | :--- | :--- |
@@ -235,6 +272,8 @@ stateDiagram-v2
 | `query_active_recipe_step` | `query: str` | 在 `ACTIVE` 食譜逐字稿中以 `±2` 句滑動視窗搜尋關鍵字，回傳 `matched_transcript`、`first_match_timestamp`、`first_match_seconds` 與 `seek_hint`；若字面未命中則自動退回資訊欄 + 全文時間軸。 |
 | `seek_recipe_video` | `timestamp_or_query: str`, `label: str = ""` | 解析時間格式（`150`、`02:30`、`[01:02:03]`、`2分30秒`）或自動以關鍵字搜尋逐字稿與資訊欄章節（如 `2:19 電子墨水怎麼運作`），記錄 `player_command` 並 POST 本機 `share_bridge_server.py` 即時驅動手機跳段，同時回傳 `deep_link`。 |
 | `control_recipe_video_playback` | `command: str = "pause"`, `seconds_offset: int = 10` | 語音控制手機播放器：`pause`（暫停）、`play`（繼續）、`rewind`（倒退 N 秒）、`forward`（快轉 N 秒）。 |
+| `list_saved_recipes` | `category: str = ""`, `only_with_subtitles: bool = False` | 查詢 SQLite 食譜資料庫（`video_library.db`）已存影片，支援分類與字幕篩選，回傳影片清單、分類與字幕統計。 |
+| `connect_saved_recipe` | `video_id_or_title: str` | 依影片 ID 或標題關鍵字從 SQLite 資料庫選片並一鍵串接，自動載入逐字稿進入 `ACTIVE` 狀態供語音問答。 |
 | `search_youtube_videos` | `search_term: str`, `num_videos: int = 5` | 呼叫 YouTube Data API v3 搜尋影片並批次補齊觀看數、按讚數、片長等統計元數據（上限 50 筆）。 |
 | `get_youtube_transcript` | `video_url_or_title: str` | 支援網址、11 碼 Video ID 或影片標題（自動搜尋第一筆）擷取帶 `[MM:SS]` 時間軸的逐字稿。 |
 

@@ -173,3 +173,25 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 檢查 `git status` 與 `git diff`，並於 `.gitignore` 排除執行期 SQLite 檔案 (`video_library.db` / `*.db`)
 - [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
+
+
+# Todo List - 顯示目前最新雙軌流程並更新 TECHNICAL_DOCS.md (2026-12-16 12:17)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢視最新 `video_library.py`、`share_bridge_server.py` 與 `youtube_server.py` 實作，彙整 v1.3 完整雙軌運作流程
+- [x] 將最新流程圖、拓樸圖、時序圖、`/library` API 與 9 個 MCP Tools 規格更新至 `TECHNICAL_DOCS.md`
+- [x] 將執行結果寫入 `report.md` 並向使用者展示目前流程
+
+
+# Todo List - 更新互動式架構圖 yeschef_architecture_diagram.html 至 v1.3 (2026-12-16 22:16)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 更新 `yeschef_architecture_diagram.html`，補入 `/library` 食譜庫頁面、SQLite `video_library.db`、`youtube_server.py` (9 Tools) 與「①B 資料庫 `/library` 選片」高亮路徑
+- [x] 將更新結果寫入 `report.md`
+
+
+# Todo List - 將 v1.3 技術文件與最新紀錄提交至本地 Git (2026-12-17)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查 `git status` 確認變更檔案（`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`）
+- [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`

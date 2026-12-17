@@ -416,3 +416,35 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 ## 1. Git 提交內容
 - 更新 `.gitignore`，排除執行期 SQLite 資料庫檔案（`video_library.db`、`*.db` 等），比照 `active_recipe.json` 避免將動態資料檔寫入版控。
 - 納入提交檔案：`video_library.py`（新增）、`share_bridge_server.py`、`youtube_server.py`、`test_server.py`、`.gitignore`、`todolist.md`、`report.md`。
+
+
+---
+
+# 執行報告 (Report) - 更新 v1.3 雙軌流程並同步至 `TECHNICAL_DOCS.md` (2026-12-16 12:17)
+
+## 1. 更新內容摘要
+已將最新加入的 **SQLite 食譜影片資料庫 (`video_library.py` / `/library`)** 整合進 `TECHNICAL_DOCS.md`（升級至 **v1.3**）：
+- **新增「1.1 目前整體運作流程（五階段雙軌入口）」Mermaid 流程圖**：清楚區分「階段 1A：手機即時分享」與「階段 1B：`/library` 預存分類選片 / 小智語音選片」。
+- **更新系統拓樸圖與端到端時序圖**：補入 `video_library.db` (SQLite) 與 `/library` 介面連線路徑。
+- **補齊 REST API 與 MCP 工具規格**：新增 6 個 `/api/library*` 端點與 `/library` 網頁規格，以及 `youtube_server.py` 新增的 `list_saved_recipes`、`connect_saved_recipe`（共 9 個 MCP Tools）。
+
+
+---
+
+# 執行報告 (Report) - 更新互動式系統架構圖至 YesChef v1.3 (2026-12-16 22:16)
+
+## 1. 更新項目
+已更新 `yeschef_architecture_diagram.html` 以完整對齊目前 YesChef v1.3 實作：
+- **手機端新增節點**：`📚 食譜庫 (/library)`（9 分類、字幕偵測、`/api/library/*/connect` 一鍵直連或推播 CoreS3）。
+- **本地主機儲存層擴充**：並列呈現 `video_library.db`（SQLite 食譜影片庫）與 `active_recipe.json`（Atomic IPC 狀態機），並連通 `share_bridge_server.py` 與 `youtube_server.py`。
+- **MCP 節點更新**：同步標示為 `FastMCP (9 Tools / 2 Prompts)`，新增顯示 `list/connect_saved_recipe()`。
+- **新增互動切換路徑**：頂部按鈕新增「`①B 資料庫 /library 選片`」，可一鍵高亮食譜庫預存與語音選片完整路徑。
+
+
+---
+
+# 執行報告 (Report) - 提交 v1.3 技術文件與紀錄至本地 Git (2026-12-17)
+
+## 1. Git 提交內容
+- 納入提交檔案：`TECHNICAL_DOCS.md`（升級至 v1.3，補齊五階段雙軌流程、SQLite 影片庫 `/library` API 與 9 個 MCP Tools 規格）、`todolist.md`、`report.md`。
+- `.env`、`.venv/`、`active_recipe.json` 與 `video_library.db` 維持由 `.gitignore` 排除。
