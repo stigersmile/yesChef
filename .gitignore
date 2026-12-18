@@ -24,3 +24,9 @@ video_library.db
 .DS_Store
 .idea/
 .vscode/
+
+
+# md
+todolist.md
+report.md
+development_report.md

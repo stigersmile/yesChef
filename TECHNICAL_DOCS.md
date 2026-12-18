@@ -14,37 +14,29 @@
 
 ```mermaid
 flowchart TD
-    S0["階段 0：電腦啟動 3 個常駐服務\nshare_bridge_server (:8000) + ngrok + mcp_pipe ⇄ 小智雲端"]
-    S1A["階段 1A（即時分享軌）：📱 手機 YouTube 按『分享』\nPOST /api/share → 狀態轉 PENDING_CONFIRM\n→ M5Stack 觸控 YES 或小智語音確認"]
-    S1B["階段 1B（食譜資料庫軌）：📚 /library 或小智語音選片\n預存分類 + 字幕偵測 (SQLite video_library.db)\n→ /api/library/{id}/connect 或 connect_saved_recipe()"]
+    S0["階段 0：電腦啟動 3 個常駐服務\nshare_bridge_server (:8000) + cloudflared + mcp_pipe ⇄ 小智雲端"]
+    S1["階段 1：📚 Chrome PWA /library 或小智語音選片\n預存分類 + 字幕偵測 (SQLite video_library.db)\n→ ⚡ 直接串接 (/api/library/{id}/connect) 或 connect_saved_recipe()"]
     S2["階段 2：載入食譜內容（狀態轉 ACTIVE）\n抓取帶 [MM:SS] 逐字稿（無字幕自動降級抓資訊欄 description）\n→ 原子寫入 active_recipe.json 並同步推播 CoreS3 與手機 /player"]
     S3["階段 3：🗣️ 料理過程語音問答\n對小智問食材/步驟 → query_active_recipe_step (±2 句視窗檢索)\n→ 小智語音回答並報出 [MM:SS] 時間點"]
-    S4["階段 4：🎬 語音驅動手機跳轉與播放控制\n對小智說『跳到慢燉那段 / 暫停 / 倒退 10 秒』\n→ seek_recipe_video() → POST /api/phone/control\n→ WSS /api/phone/ws 推播手機 /player → player.seekTo()"]
+    S4["階段 4：🎬 語音驅動手機跳轉、暫停與停止時間記筆記\n對小智說『跳到慢燉那段 / 暫停 / 幫我記筆記...』\n→ seek_recipe_video() / add_cooking_note() → WSS /api/phone/ws ⇄ /player"]
 
-    S0 --> S1A
-    S0 --> S1B
-    S1A --> S2
-    S1B --> S2
-    S2 --> S3 --> S4
+    S0 --> S1 --> S2 --> S3 --> S4
     S4 -.->|"繼續問下一步或從 /library 換新食譜"| S3
 ```
 
-1. **階段 0（啟動常駐服務）**：本地主機同時啟動 `share_bridge_server.py` (Port `8000`)、`ngrok` (公開 HTTPS/WSS) 與 `mcp_pipe.py`（自動拉起 `youtube_server.py` 並連線小智雲端）。
-2. **階段 1（雙軌選擇食譜影片）**：
-   - **軌跡 A（手機即時分享）**：手機 YouTube App 透過捷徑發送 `POST /api/share`，進入 `PENDING_CONFIRM`，再由 M5Stack CoreS3 觸控 `[YES]` 或小智語音確認。
-   - **軌跡 B（預存食譜資料庫）**：平時先在 `/library`（或 `POST /api/library`）存入影片，系統自動分類（9 種料理分類）並預先探測字幕狀態（人工字幕 `manual` / 自動字幕 `auto` / 無字幕 `none`）；料理時於 `/library` 一鍵直連（`mode="direct"`）或對小智說「列出我的食譜 / 幫我串接某道菜」（`list_saved_recipes` → `connect_saved_recipe`）。
+1. **階段 0（啟動常駐服務）**：本地主機同時啟動 `share_bridge_server.py` (Port `8000`)、`cloudflared` (公開 HTTPS/WSS) 與 `mcp_pipe.py`（自動拉起 `youtube_server.py` 並連線小智雲端）。
+2. **階段 1（Chrome PWA `/library` 或語音選片）**：平時先在 `/library`（或 `POST /api/library`）存入影片，系統自動分類（9 種料理分類）並預先探測字幕狀態（人工字幕 `manual` / 自動字幕 `auto` / 無字幕 `none`）；料理時於 `/library` 點擊 **`⚡ 直接串接`**（`mode="direct"`）或對小智說「列出我的食譜 / 幫我串接某道菜」（`list_saved_recipes` → `connect_saved_recipe`）。
 3. **階段 2（擷取逐字稿並同步狀態）**：自動抓取帶 `[MM:SS]` 時間軸逐字稿（若為純配樂無字幕影片則自動降級使用資訊欄 `description`），原子寫入 `active_recipe.json` 並進入 `ACTIVE`，同步通知 CoreS3 與 `/player`。
 4. **階段 3（雙手免碰語音問答）**：透過 `query_active_recipe_step` 以 `±2` 句上下文視窗（或全文兜底）回答食材比例、火候與時間點。
-5. **階段 4（語音驅動手機跳轉播放）**：透過 `seek_recipe_video`（支援秒數、`MM:SS`、中文口語時間或關鍵字/章節）與 `control_recipe_video_playback`（暫停、繼續、倒退、快轉），經本機 `/api/phone/control` 與 `WSS /api/phone/ws` 毫秒級驅動手機 `/player` 執行 `player.seekTo()`。
+5. **階段 4（語音跳轉播放與停止時間筆記）**：透過 `seek_recipe_video` 與 `control_recipe_video_playback` 驅動 `/player` 執行 `player.seekTo()`；暫停時自動回報 `/api/phone/playback`，讓小智 `add_cooking_note` 自動綁定影片停止秒數存入 SQLite `cooking_notes`。
 
 ### 1.2 系統拓樸架構圖
 
 ```mermaid
 flowchart LR
-    subgraph Mobile["📱 手機端 (iOS / Android)"]
-        Share["YouTube 分享捷徑\n(HTTP POST /api/share)"]
-        LibraryUI["食譜影片資料庫 (/library)\n分類 / 字幕標示 / 一鍵串接"]
-        Player["同步播放器網頁 (/player)\nYouTube IFrame API + WS"]
+    subgraph Mobile["📱 手機 / 電腦 Chrome PWA"]
+        LibraryUI["食譜影片資料庫 (/library)\nPWA · ☰ 抽屜 · ⋯ 選單 · 筆記彈窗"]
+        Player["同步播放器 (/player)\nYouTube IFrame API + WS + /playback"]
     end
 
     subgraph Tunnel["🌐 外網通道"]
@@ -53,9 +45,9 @@ flowchart LR
 
     subgraph LocalHost["💻 本地主機 (macOS / Linux)"]
         Bridge["share_bridge_server.py\n(Starlette + Uvicorn :8000)"]
-        LibDB[("video_library.db\nSQLite 食譜影片庫")]
-        State[("active_recipe.json\nAtomic File IPC")]
-        MCP["youtube_server.py\n(FastMCP 9 Tools)"]
+        LibDB[("video_library.db\nvideos + cooking_notes")]
+        State[("active_recipe.json\nAtomic IPC + playback_status")]
+        MCP["youtube_server.py\n(FastMCP 11 Tools)"]
         Pipe["mcp_pipe.py\n(stdio ⇄ WSS 非同步管線)"]
     end
 
@@ -64,12 +56,11 @@ flowchart LR
         M5["📟 M5Stack CoreS3\n(ESP32-S3 觸控/語音)"]
     end
 
-    Share -->|HTTPS POST| CF
     LibraryUI <-->|HTTPS REST / PWA| CF
     Player <-->|WSS /api/phone/ws| CF
     CF <--> Bridge
     Bridge <-->|SQLite CRUD| LibDB
-    MCP <-->|查詢/選片| LibDB
+    MCP <-->|查詢/選片/寫筆記| LibDB
     Bridge <-->|Atomic Read/Write| State
     MCP <-->|Atomic Read/Write| State
     MCP -->|POST 127.0.0.1:8000/api/phone/control| Bridge
@@ -83,7 +74,7 @@ flowchart LR
 
 ```mermaid
 sequenceDiagram
-    participant Phone as 📱 手機 (捷徑 / /library / /player)
+    participant Phone as 📱 手機 PWA (/library & /player)
     participant Bridge as 🌐 share_bridge_server (:8000)
     participant LibDB as 📚 video_library.db
     participant State as 💾 active_recipe.json
@@ -91,32 +82,35 @@ sequenceDiagram
     participant Pipe as 🔌 mcp_pipe.py ⇄ 小智雲端
     participant M5 as 📟 M5Stack CoreS3
 
-    Note over Phone,M5: 階段 1A：手機即時分享 (或 1B：從 /library / 小智語音選片)
-    Phone->>Bridge: HTTPS POST /api/share (或 POST /api/library/{id}/connect)
-    Bridge->>LibDB: (若為資料庫模式) 讀取已分類與字幕偵測之影片資訊
-    Bridge->>State: set_pending_recipe() [status=PENDING_CONFIRM]
-    Bridge-->>M5: WS ask_confirm / Poll 偵測新影片
-    Bridge-->>Phone: WS state_sync (/player 同步更新)
-
-    Note over Phone,M5: 階段 2：確認串接（螢幕觸控 / 小智語音 / 資料庫直連）
-    M5->>Pipe: 語音「好，幫我串接」(或語音呼叫 connect_saved_recipe)
-    Pipe->>MCP: confirm_recipe_connection(accept=True)
+    Note over Phone,M5: 階段 1：從 PWA /library 選片直連 (或語音呼叫 connect_saved_recipe)
+    Phone->>Bridge: POST /api/library/{id}/connect (mode="direct")
+    Bridge->>LibDB: 讀取已分類與字幕偵測之影片資訊
+    Bridge->>MCP: confirm_recipe_connection(accept=True)
     MCP->>State: set_active_recipe() [寫入時間軸逐字稿, status=ACTIVE]
+    Bridge-->>Phone: WSS state_sync (/player 自動載入影片)
 
-    Note over Phone,M5: 階段 3：料理語音問答
+    Note over Phone,M5: 階段 2：料理語音問答
     M5->>Pipe: 「牛肉要燉多久？」
     Pipe->>MCP: query_active_recipe_step("慢燉")
     MCP->>State: search_snippets_in_active_recipe(context_window=2)
     MCP-->>Pipe: 回傳 [02:30] 上下文與 seek_hint
     Pipe-->>M5: 語音播報解答與時間點
 
-    Note over Phone,M5: 階段 4：語音驅動手機跳至片段
+    Note over Phone,M5: 階段 3：語音驅動手機跳轉片段
     M5->>Pipe: 「幫我把手機影片跳過去！」
     Pipe->>MCP: seek_recipe_video("02:30")
     MCP->>State: record_player_command(action="seek", sec=150, seq++)
     MCP->>Bridge: POST http://127.0.0.1:8000/api/phone/control
     Bridge-->>Phone: WSS player_command (seek 150s)
     Phone->>Phone: YouTube IFrame API: player.seekTo(150, true)
+
+    Note over Phone,M5: 階段 4：暫停影片並自動對應停止時間記筆記
+    Phone->>Bridge: POST /api/phone/playback (paused @ 145s)
+    Bridge->>State: update_playback_status(145.0, "paused")
+    M5->>Pipe: 「幫我記筆記：這裡轉小火」
+    Pipe->>MCP: add_cooking_note("這裡轉小火")
+    MCP->>State: 讀取 playback_status (145.0s -> [02:25])
+    MCP->>LibDB: 寫入 cooking_notes (video_timestamp_sec=145.0)
 ```
 
 ### 1.4 專案檔案結構與職責
@@ -190,6 +184,12 @@ stateDiagram-v2
     "label": "[02:19] 電子墨水怎麼運作",
     "video_id": "CQGSVpUiPkk",
     "issued_at": 1764729612.5
+  },
+  "playback_status": {
+    "video_id": "CQGSVpUiPkk",
+    "current_time_sec": 145.0,
+    "player_state": "paused",
+    "updated_at": 1764729650.0
   }
 }
 ```
@@ -228,6 +228,10 @@ stateDiagram-v2
 | `POST /api/m5/confirm` | 確認或取消串接食譜 | JSON: `{"accept": true}` 或 Query `?accept=true` | 呼叫 `youtube_server.confirm_recipe_connection()`，狀態轉為 `ACTIVE` 並廣播給 M5 與手機端。 |
 | `GET /api/phone/state` | 手機播放器狀態備援輪詢 | — | 回傳完整 `snippets`, `description`, `status`, `player_command`。 |
 | `POST /api/phone/control` | 接收並廣播播放器控制指令 | JSON: `{"action": "seek\|pause\|play\|relative_seek", "seconds": 150, "delta": -10, "label": "...", "seq": 3}` | 若未帶 `seq` 則自動寫入 `recipe_state`；隨即透過 `/api/phone/ws` 廣播給所有連線中的手機。 |
+| `POST /api/phone/playback` | 回報播放器暫停／停止秒數 | JSON: `{"video_id": "...", "current_time_sec": 145.0, "player_state": "paused"}` | 更新 `active_recipe.json` 內的 `playback_status`，供小智語音記筆記自動綁定時間點。 |
+| `GET /manifest.webmanifest` | Chrome PWA 安裝設定檔 | — | 回傳 `start_url: "/library"`, `display: "standalone"`, `192/512` 圖示設定。 |
+| `GET /sw.js` | PWA Service Worker | — | 註冊於根路徑 `/`（含 `Service-Worker-Allowed: /` 與 `fetch` 事件處理）。 |
+| `GET /icons/icon-192.png`<br>`GET /icons/icon-512.png` | PWA 應用程式圖示 | — | 內建純 Python `zlib` 產生的標準 RGBA PNG 圖示。 |
 
 ### 3.2 WebSocket 協定規格
 
@@ -254,10 +258,12 @@ stateDiagram-v2
   }
   ```
 
-### 3.3 手機同步播放器 (`/player`) 關鍵前端機制
-- **YouTube IFrame 嵌入相容性**：設定 `<meta name="referrer" content="strict-origin-when-cross-origin" />` 並傳入 `origin: window.location.origin`，避免 ngrok 網域觸發 YouTube Error 153。
+### 3.3 手機同步播放器 (`/player`) 與 Chrome PWA 關鍵前端機制
+- **YouTube IFrame 嵌入相容性**：設定 `<meta name="referrer" content="strict-origin-when-cross-origin" />` 並傳入 `origin: window.location.origin`，避免外部隧道網域觸發 YouTube Error 153。
 - **行動瀏覽器自動播放解鎖**：提供單次點擊橫幅解鎖 `player.unMute()` / `playVideo()`，之後即可全語音控制。
-- **雙重同步保證**：以 WebSocket 實現 `<50ms` 跳轉，並輔以每 3 秒一次攜帶 `ngrok-skip-browser-warning: true` 標頭的 `/api/phone/state` 輪詢，解決手機休眠喚醒後的斷線補發。
+- **雙重同步保證與省流輪詢**：以 `WSS /api/phone/ws` 實現 `<50ms` 跳轉，僅在 WebSocket 斷開且分頁可見時才啟動每 5 秒一次 `/api/phone/state` 備援輪詢，並以 `cmd.seq > lastExecutedSeq` 防止重複執行。
+- **暫停秒數反向同步**：播放器進入 `PAUSED` / `ENDED` 時立即呼叫 `POST /api/phone/playback`，讓小智語音記筆記自動綁定影片停止秒數。
+- **Chrome PWA 與統一漢堡抽屜**：三頁共用左側滑出 `☰` 抽屜導覽（含 `📲 安裝成 App (PWA)` 按鈕），`/library` 食譜卡片右上角提供 YouTube 風格 `⋯` 隱藏選單收納次要設定。
 - **原生 App 回退按鈕**：即時更新 `https://youtu.be/<video_id>?t=<seconds>` Deep Link，供不允許網頁嵌入之影片一鍵外開。
 
 ---
@@ -340,8 +346,8 @@ cp .env.example .env
 # 終端 1：啟動手機分享、M5Stack 與 /player 同步伺服器 (Port 8000)
 .venv/bin/python share_bridge_server.py
 
-# 終端 2：建立 ngrok 公開 HTTPS/WSS 通道（繞過區網隔離與手機行動網路限制）
-ngrok http 8000
+# 終端 2：建立 Cloudflare Tunnel 公開 HTTPS/WSS 通道（無每月請求上限）
+cloudflared tunnel --url http://127.0.0.1:8000
 
 # 終端 3：啟動小智 AI 雲端 MCP 橋接器（自動拉起 youtube_server.py）
 .venv/bin/python mcp_pipe.py
@@ -350,7 +356,7 @@ ngrok http 8000
 ### 7.3 自動化測試與端到端模擬
 
 ```bash
-# 執行全部 8 項單元與整合測試（完全離線，隔離狀態檔）
+# 執行全部 12 項單元與整合測試（完全離線，隔離狀態檔與測試資料庫）
 .venv/bin/python -m unittest test_server.py -v
 
 # 執行三步驟端到端模擬流程
@@ -363,8 +369,8 @@ ngrok http 8000
 
 | 問題現象 | 常見原因 | 解決方式 |
 | :--- | :--- | :--- |
-| 手機無法連線電腦區網 IP (`Connection timed out`) | Wi-Fi AP 用戶端隔離或手機位於 4G/5G 網路 | 改用 `ngrok http 8000` 產生的公開 `https://*.ngrok-free.app` 網址。 |
-| `ngrok` 啟動報錯 `ERR_NGROK_121` | `ngrok` 客戶端版本過舊 | 執行 `ngrok update` 升級至最新版本。 |
+| 手機無法連線電腦區網 IP (`Connection timed out`) | Wi-Fi AP 用戶端隔離或手機位於 4G/5G 網路 | 改用 `cloudflared tunnel --url http://127.0.0.1:8000` 產生的公開 `https://*.trycloudflare.com` 網址。 |
+| `ngrok` 出現 `ERR_NGROK_727` | 免費版每月 HTTP 請求額度已滿 | 已改用無請求上限的 `cloudflared`（Cloudflare Tunnel）。 |
 | 料理影片串接時回報無字幕 | 該影片僅有背景音樂，未開啟 CC 字幕 | 確認 `.env` 已設定 `YOUTUBE_API_KEY`，系統會自動降級抓取影片資訊欄 (`description`) 內的食譜說明。 |
 | `/player` 跳轉秒數時沒有自動播放聲音 | iOS Safari / Android Chrome 阻擋未經互動的自動播音 | 打開 `/player` 後點擊一次黃色「啟用手機自動播放與語音跳段音效」橫幅即可解鎖。 |
 | `share_bridge_server.py` 啟動報錯 `Errno 48: Address already in use` | Port `8000` 已有先前啟動的伺服器佔用 | 透過 `lsof -i :8000` 結束舊程序，或以 `YESCHEF_PORT=8001` 指定新埠號。 |

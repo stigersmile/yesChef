@@ -641,3 +641,137 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 ## 1. 更新與 Git 提交內容
 - 更新 `TECHNICAL_DOCS.md` 至 **v1.4**（對齊 Cloudflare Tunnel、Chrome PWA `/library`、11 個 MCP Tools 與 `playback_status` 暫停秒數同步）。
 - 納入提交檔案：`share_bridge_server.py`、`test_server.py`、`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`。
+
+
+---
+
+# 執行報告 (Report) - 撰寫 YesChef 開發過程報告內容與程序圖 (2026-12-18)
+
+## 1. 執行摘要
+依據專案實際程式碼與架構（`mcp_pipe.py`、`youtube_server.py`、`share_bridge_server.py`、`video_library.py`、`recipe_state.py`、`TECHNICAL_DOCS.md`），彙整開發過程報告四大核心章節：
+1. **影片關鍵資訊取得**：從 RAG 轉向 YouTube MCP 並串接至小智 AI 雲端後台（`mcp_pipe.py` stdio ⇄ WSS 雙向管線）。
+2. **YouTube 影片的操作控制**：廚房免手操作之藍牙 HID 媒體控制設定概念，以及後續整合進 `control_recipe_video_playback` 的架構演進。
+3. **影片重要片段檢索**：突破官方 YouTube App 限制，建立客製化 `/player`（YouTube IFrame API）與 `WSS /api/phone/ws` 手機同步播放器通道。
+4. **影片的後台**：`/library`（SQLite `video_library.db` + 9 種分類 + 自動字幕偵測 + PWA）與小智語音筆記（`add_cooking_note` 自動綁定影片暫停時間點）。
+
+
+---
+
+# 執行報告 (Report) - 輸出獨立 Markdown 開發過程報告檔案 (2026-12-18)
+
+## 1. 產出項目
+- 已於專案根目錄建立 [development_report.md](file:///Users/stigersmile/Desktop/Antigravity/yesChef/development_report.md)，完整收錄「2. 開發過程報告」四大章節（小智 MCP 串接、藍牙與語音控制、手機同步播放器通道、影片後台與語音筆記），內含 Mermaid 程序圖與核心程式碼片段。
+
+
+---
+
+# 執行報告 (Report) - 新增整體系統流程圖至 development_report.md (2026-12-18)
+
+## 1. 執行項目
+- 已於 [development_report.md](file:///Users/stigersmile/Desktop/Antigravity/yesChef/development_report.md) 頂端新增「**整體系統流程圖（資料庫選片與語音雙向整合）**」，移除手機即時分享路徑，完整呈現「服務啟動 → `/library` 資料庫預存與選片 → 逐字稿載入 → 語音問答 → 手機 `/player` 跳段控制 → 語音筆記自動綁定停止時間寫回資料庫」六階段閉環流程。
+
+
+---
+
+# 執行報告 (Report) - 檢查 Google Docs 外掛並等待安裝 gdocs (2026-12-18)
+
+## 1. 目前狀態
+- 目標文件：`https://docs.google.com/document/d/14j1FfIp3WOM6c2Qvp8No6Zwzt9Q6jZVvs1Gge8-f7U8/edit?usp=drivesdk`（`17 提交團隊：Yes!Chef`）。
+- 目前環境僅安裝 `gdrive`（不支援編輯 Google Docs 內文）與 `gsheets`，尚未安裝官方 `Google Docs (gdocs)` 外掛。
+- 已向使用者建議安裝 `antigravity-plugins-official/plugin/gdocs` 外掛卡片，待安裝完成後即可直接讀取文件段落結構並填入 [development_report.md](file:///Users/stigersmile/Desktop/Antigravity/yesChef/development_report.md)。
+
+
+---
+
+# 執行報告 (Report) - 將 development_report.md 填入 Google Doc (2026-12-18)
+
+## 1. 執行結果
+- 已使用 `gdocs mutate batch` 將 [development_report.md](file:///Users/stigersmile/Desktop/Antigravity/yesChef/development_report.md) 的完整內容（含整體系統流程圖、四大章節說明、文字流程圖、項目清單與語法上色程式碼區塊）精準寫入 Google Doc「[17 提交團隊：Yes!Chef](https://docs.google.com/document/d/14j1FfIp3WOM6c2Qvp8No6Zwzt9Q6jZVvs1Gge8-f7U8/edit?tab=t.gsi6chbhxyqv)」的分頁 **`我們的成果報告` (`t.gsi6chbhxyqv`)** 之 `(2) 開發過程報告（文章、紀錄影片或圖片、重要程式碼）` 段落下方（字元索引 `609`，共執行 38 項排版操作／702 個 API 請求），並完整保留原有圖片與後續章節結構。
+
+
+---
+
+# 執行報告 (Report) - 更新軟硬體系統架構圖 `yeschef_hw_sw_architecture.html` (2026-12-18 15:09)
+
+## 1. 更新項目
+- **新增「📲 PWA & 語音跳段流」互動分頁**：呈現從 Chrome PWA `/library` 一鍵串接到對小智語音跳轉 `/player` 的完整路徑。
+- **新增「節點點擊詳情檢視器」**：點擊圖上任意硬體或軟體方塊，下方會即時顯示該節點的檔案路徑、連接埠／協定與核心職責。
+- **對齊 v1.4 最新實作**：於手機/電腦端與 `share_bridge_server.py` 節點補齊 `☰ 漢堡抽屜`、`/library (⋯)` 隱藏選單、`/manifest.webmanifest`、`/sw.js` 與 `192/512 PNG` 圖示說明。
+
+
+---
+
+# 執行報告 (Report) - 更新系統互動式架構圖 `yeschef_architecture_diagram.html` 至 v1.4 (2026-12-18 15:11)
+
+## 1. 更新項目
+- 通道節點由 `ngrok` 更新為 **`Cloudflare (cloudflared)`**（無請求次數上限、HTTPS/WSS）。
+- 更新 `📱 手機 / Chrome PWA` 節點：標示 `/library`、`☰ 抽屜`、`⋯ 選單`、`/manifest`、`/sw.js` 與 `/player` 暫停回報 `/playback`。
+- 更新 `video_library.db`（`videos + cooking_notes`）、`active_recipe.json`（`playback_status`）與 `youtube_server.py`（`11 Tools / 2 Prompts`）。
+- 新增「**④ 暫停記筆記流**」互動高亮切換按鈕。
+
+
+---
+
+# 執行報告 (Report) - 從架構圖移除「YouTube 分享捷徑」 (2026-12-18 15:14)
+
+## 1. 更新項目
+- 自 `yeschef_architecture_diagram.html` 移除 `YouTube 分享捷徑` 卡片、`POST /api/share` 連線及 `①A 手機即時分享` 分頁，手機端集中呈現 `📚 PWA 食譜庫 (/library)` 與 `同步播放器 (/player)`。
+- 同步自 `yeschef_hw_sw_architecture.html` 移除原生分享捷徑描述，維持兩張架構圖一致。
+
+
+---
+
+# 執行報告 (Report) - 簡要說明 YesChef v1.4 系統架構 (2026-12-18 15:17)
+
+## 1. 執行結果
+- 已向使用者簡潔說明 YesChef 四層架構（手機/電腦 Chrome PWA 終端、Cloudflare Tunnel / 區網通道、本地主機核心：`share_bridge_server.py` + SQLite `video_library.db` + Atomic IPC `active_recipe.json` + FastMCP `youtube_server.py` + `mcp_pipe.py`，以及 YouTube / 小智 AI 雲端與 M5Stack CoreS3 硬體）及雙向同步原理。
+
+
+---
+
+# 執行報告 (Report) - YesChef 開發環境說明 (2026-12-18 15:19)
+
+## 1. 執行結果
+- 已盤點並向使用者說明本機開發環境：macOS (Apple Silicon)、Python `3.15.2` (`.venv`)、核心套件（`mcp 2.3.0`、`starlette 1.10.0`、`uvicorn 0.54.0`、`websockets 17.4`、`youtube-transcript-api 1.2.5`、`google-api-python-client 2.202.0`）、外網通道 `cloudflared 2026.12.1`、Git 與 Arduino IDE (`M5Unified` / `M5GFX` / `ArduinoJson`) 環境設定。
+
+
+---
+
+# 執行報告 (Report) - YouTube MCP 串接小智 AI 雲端橋接機制圖 (2026-12-18 15:25)
+
+## 1. 產出項目
+- **橋接機制互動圖 (`yeschef_mcp_bridge_diagram.html`)**：單圖呈現 `youtube_server.py`（本地 `stdio` JSON-RPC）如何透過 `mcp_pipe.py`（`asyncio.gather` 三路協程、`10MB` 緩衝、20s 心跳與指數退避重連）主動外連小智雲端 `MCP_ENDPOINT` (`wss://...`)，並支援點擊切換「① 啟動連線與註冊」、「② 雲端請求轉入 stdin」、「③ stdout 回傳小智播報」。
+
+
+---
+
+# 執行報告 (Report) - 繪製手機同步播放機制圖 `yeschef_phone_sync_diagram.html` (2026-12-18 15:29)
+
+## 1. 產出項目
+- **手機同步播放機制互動圖 (`yeschef_phone_sync_diagram.html`)**：單圖呈現 `youtube_server.py`（語音跳段/暫停指令）→ `POST /api/phone/control` → `WSS /api/phone/ws` 驅動手機 `/player`（YouTube IFrame API `seekTo()` + `seq` 去重 + 斷線 5s 輪詢備援），以及手機暫停時透過 `POST /api/phone/playback` 反向更新 `playback_status` 的雙向機制。
+
+
+---
+
+# 執行報告 (Report) - 簡述 YouTube 播放器同步流程 (2026-12-18 15:36)
+
+## 1. 執行結果
+- 已向使用者簡述 `/player` 的四階段 YouTube 播放器雙向同步流程（初始連線載入、`POST /api/phone/control` + `WSS` 毫秒級推播與 `seq` 去重、斷線 5 秒輪詢備援，以及 `PAUSED` 狀態透過 `POST /api/phone/playback` 反向同步停止時間）。
+
+
+---
+
+# 執行報告 (Report) - 更新 `TECHNICAL_DOCS.md` 對齊最新實作 (2026-12-18 15:46)
+
+## 1. 更新項目
+- **Mermaid 流程圖、拓樸圖與時序圖**：移除 `YouTube 分享捷徑` 節點，改以 `Chrome PWA (/library + /player)` 與 `Cloudflare Tunnel` 為主軸，並加入階段 4 暫停秒數回報與記筆記流程。
+- **Schema 與 API 補齊**：於 `active_recipe.json` 範例補上 `playback_status`；於 REST API 表補上 `POST /api/phone/playback`、`/manifest.webmanifest`、`/sw.js`、`/icons/icon-192.png`、`/icons/icon-512.png`。
+- **前端機制與部署更新**：更新 3.3 節（PWA、漢堡抽屜、`⋯` 卡片選單、省流輪詢與暫停反向同步）及 7.2/7.3/8 節（`cloudflared` 指令與 12 項單元測試）。
+
+
+---
+
+# 執行報告 (Report) - 提交更新後 `TECHNICAL_DOCS.md` 與 `.gitignore` 至本地 Git (2026-12-18 15:48)
+
+## 1. Git 提交內容
+- 納入提交檔案：`.gitignore`、`TECHNICAL_DOCS.md`（對齊最新 Cloudflare Tunnel、Chrome PWA、11 MCP Tools 與暫停時間筆記機制）、`todolist.md`、`report.md`。
