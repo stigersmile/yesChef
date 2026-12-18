@@ -1,14 +1,16 @@
 import asyncio
 import json
 import os
+import struct
 from typing import Any, Dict, Set
 from urllib.parse import parse_qs
+import zlib
 
 import requests
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -162,6 +164,7 @@ def _render_nav_drawer(active_path: str, dark: bool = False) -> str:
     <button class="yc-menu-btn" onclick="ycToggleDrawer(false)" aria-label="關閉選單">✕</button>
   </div>
   {links_html}
+  <button id="ycPwaInstallBtn" class="yc-nav-link" style="display:none;margin-top:auto;text-align:left;background:#10b981;color:#ffffff;border:none;cursor:pointer;" onclick="ycInstallPwa()">📲 安裝成 App (PWA)</button>
 </aside>
 <script>
   function ycToggleDrawer(forceState) {{
@@ -174,6 +177,26 @@ def _render_nav_drawer(active_path: str, dark: bool = False) -> str:
   document.addEventListener('keydown', (e) => {{
     if (e.key === 'Escape') ycToggleDrawer(false);
   }});
+  if ('serviceWorker' in navigator) {{
+    window.addEventListener('load', () => {{
+      navigator.serviceWorker.register('/sw.js', {{ scope: '/' }}).catch(() => {{}});
+    }});
+  }}
+  let _ycDeferredPrompt = null;
+  window.addEventListener('beforeinstallprompt', (e) => {{
+    e.preventDefault();
+    _ycDeferredPrompt = e;
+    const btn = document.getElementById('ycPwaInstallBtn');
+    if (btn) btn.style.display = 'block';
+  }});
+  async function ycInstallPwa() {{
+    if (!_ycDeferredPrompt) return;
+    _ycDeferredPrompt.prompt();
+    await _ycDeferredPrompt.userChoice;
+    _ycDeferredPrompt = null;
+    const btn = document.getElementById('ycPwaInstallBtn');
+    if (btn) btn.style.display = 'none';
+  }}
 </script>
 """
 
@@ -511,6 +534,10 @@ async def handle_player_page(request: Request) -> HTMLResponse:
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="theme-color" content="#2563eb" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <title>YesChef 手機同步食譜播放器</title>
   <style>
     :root { color-scheme: dark; }
@@ -1228,6 +1255,10 @@ async def handle_library_page(request: Request) -> HTMLResponse:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2563eb" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <title>YesChef — YouTube 食譜影片資料庫</title>
   <style>
     :root { --bg: #f8fafc; --card: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0; --primary: #2563eb; --accent: #ef4444; --green: #10b981; --amber: #f59e0b; }
@@ -1688,6 +1719,10 @@ async def handle_index_page(request: Request) -> HTMLResponse:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2563eb" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
   <title>YesChef — 手機食譜分享 & M5Stack CoreS3 控制台</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 640px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
@@ -1780,10 +1815,146 @@ async def handle_index_page(request: Request) -> HTMLResponse:
     return HTMLResponse(html.replace("__YC_NAV_DRAWER__", _render_nav_drawer("/", dark=False)))
 
 
+_PWA_ICON_CACHE: Dict[int, bytes] = {}
+
+
+def _generate_yeschef_png(size: int) -> bytes:
+    """Generate a crisp YesChef PNG icon (192x192 / 512x512) using stdlib zlib + struct."""
+    if size in _PWA_ICON_CACHE:
+        return _PWA_ICON_CACHE[size]
+
+    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+    raw_rows = bytearray()
+    radius = size * 0.22
+    cx, cy = size * 0.5, size * 0.5
+    play_left = size * 0.38
+    play_right = size * 0.68
+    play_top = size * 0.32
+    play_bottom = size * 0.68
+
+    for y in range(size):
+        raw_rows.append(0)  # filter type 0
+        for x in range(size):
+            # Rounded square mask
+            dx = max(0.0, abs(x - cx) - (cx - radius))
+            dy = max(0.0, abs(y - cy) - (cy - radius))
+            in_badge = (dx * dx + dy * dy) <= (radius * radius)
+            if not in_badge:
+                raw_rows.extend((0, 0, 0, 0))
+                continue
+
+            # White play triangle inside badge
+            in_triangle = False
+            if play_left <= x <= play_right:
+                progress = (x - play_left) / (play_right - play_left)
+                half_h = (play_bottom - play_top) * 0.5 * (1.0 - progress)
+                if abs(y - cy) <= half_h:
+                    in_triangle = True
+
+            if in_triangle:
+                raw_rows.extend((255, 255, 255, 255))
+            else:
+                # Smooth blue-to-indigo gradient (#2563eb -> #1d4ed8)
+                t = (x + y) / (2.0 * size)
+                r = int(37 * (1 - t) + 29 * t)
+                g = int(99 * (1 - t) + 78 * t)
+                b = int(235 * (1 - t) + 216 * t)
+                raw_rows.extend((r, g, b, 255))
+
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(raw_rows), level=6)
+    png_bytes = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+    _PWA_ICON_CACHE[size] = png_bytes
+    return png_bytes
+
+
+async def handle_pwa_manifest(request: Request) -> Response:
+    """Serve Web App Manifest so Chrome can install YesChef (/library) as a standalone PWA."""
+    manifest = {
+        "id": "/library",
+        "name": "YesChef 食譜影片資料庫",
+        "short_name": "YesChef",
+        "description": "YouTube 食譜影片資料庫、做菜筆記與小智語音同步播放器",
+        "start_url": "/library",
+        "scope": "/",
+        "display": "standalone",
+        "orientation": "any",
+        "background_color": "#f8fafc",
+        "theme_color": "#2563eb",
+        "icons": [
+            {
+                "src": "/icons/icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any maskable",
+            },
+            {
+                "src": "/icons/icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any maskable",
+            },
+        ],
+    }
+    return Response(
+        content=json.dumps(manifest, ensure_ascii=False, indent=2),
+        media_type="application/manifest+json",
+    )
+
+
+async def handle_pwa_sw(request: Request) -> Response:
+    """Serve minimal Service Worker required for Chrome PWA installability."""
+    sw_js = """const CACHE_NAME = 'yeschef-pwa-v1';
+
+self.addEventListener('install', (event) => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(
+    fetch(event.request).catch(() => caches.match(event.request))
+  );
+});
+"""
+    return Response(
+        content=sw_js,
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/"},
+    )
+
+
+async def handle_pwa_icon_192(request: Request) -> Response:
+    return Response(
+        content=_generate_yeschef_png(192),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+async def handle_pwa_icon_512(request: Request) -> Response:
+    return Response(
+        content=_generate_yeschef_png(512),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 routes = [
     Route("/", endpoint=handle_index_page, methods=["GET"]),
     Route("/library", endpoint=handle_library_page, methods=["GET"]),
     Route("/player", endpoint=handle_player_page, methods=["GET"]),
+    Route("/manifest.webmanifest", endpoint=handle_pwa_manifest, methods=["GET"]),
+    Route("/sw.js", endpoint=handle_pwa_sw, methods=["GET"]),
+    Route("/icons/icon-192.png", endpoint=handle_pwa_icon_192, methods=["GET"]),
+    Route("/icons/icon-512.png", endpoint=handle_pwa_icon_512, methods=["GET"]),
     Route("/api/share", endpoint=handle_share_recipe, methods=["POST"]),
     Route("/api/library", endpoint=handle_library_list, methods=["GET"]),
     Route("/api/library", endpoint=handle_library_add, methods=["POST"]),

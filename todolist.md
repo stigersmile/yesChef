@@ -277,3 +277,39 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 檢查 `git status` 確認變更檔案（`share_bridge_server.py`、`todolist.md`、`report.md`）
 - [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
+
+
+# Todo List - 確認並啟動 YesChef 後台全套服務 (2026-12-18)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查確認 `share_bridge_server.py` (PID `16909`) 與 `mcp_pipe.py` (PID `14177`) 在線，並重啟隔夜失效的 `cloudflared` 通道
+- [x] 驗證新公開網址回傳 `HTTP 200` 並寫入 `report.md`
+
+
+# Todo List - 重新啟動 YesChef 後台全套服務 (2026-12-18 09:34)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 停止所有既有 `share_bridge_server.py`、`cloudflared`、`mcp_pipe.py` 與 `youtube_server.py` 程序（`ALL_STOPPED`）
+- [x] 重新啟動三套服務、驗證 `HTTP 200` 並將最新網址寫入 `report.md`
+
+
+# Todo List - 支援 Chrome PWA 安裝開啟食譜影片資料庫 (`/library`) (2026-12-18)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 在 `share_bridge_server.py` 新增 `/manifest.webmanifest`（`start_url: "/library"`）、`/sw.js` Service Worker（含 `fetch` 處理）與 `192x192` / `512x512` PNG 圖示端點
+- [x] 於 `/library`、`/player`、`/` 嵌入 PWA meta/manifest 標籤，並在漢堡選單加入「📲 安裝成 App (PWA)」按鈕
+- [x] 補充單元測試（12/12 通過）、重啟 `share_bridge_server.py` 套用變更並寫入 `report.md`
+
+
+# Todo List - 繪製 YesChef 四層軟硬體系統架構圖 (2026-12-18)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 建立互動式軟硬體系統架構圖 `yeschef_hw_sw_architecture.html`（涵蓋硬體終端層、網路通道層、本地軟體核心層與雲端服務層）
+- [x] 將執行結果寫入 `report.md`
+
+
+# Todo List - 更新 TECHNICAL_DOCS.md (v1.4) 並提交 Chrome PWA 與最新文件至本地 Git (2026-12-18)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 將 `TECHNICAL_DOCS.md` 更新至 v1.4（納入 Cloudflare Tunnel、Chrome PWA、11 個 MCP Tools 與暫停秒數筆記機制）
+- [x] 執行 `git add` 與 `git commit` 提交全部變更並記錄至 `report.md`

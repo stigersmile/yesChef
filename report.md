@@ -582,3 +582,62 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 ## 1. Git 提交內容
 - 納入提交檔案：`share_bridge_server.py`、`todolist.md`、`report.md`。
 - 本次提交包含三頁統一 `☰` 漢堡側邊抽屜選單、`/library` 卡片右上角 `⋯` 隱藏選單與全寬「⚡ 直接串接」按鈕，以及 WebSocket 連線中停止冗餘輪詢的流量優化。
+
+
+---
+
+# 執行報告 (Report) - 啟動 YesChef 後台與更新 Cloudflare Tunnel (2026-12-18)
+
+## 1. 服務狀態與公開網址
+- **`share_bridge_server.py`**：PID `16909`，監聽 `http://0.0.0.0:8000`（本地測試 `HTTP 200`）
+- **`mcp_pipe.py`**：PID `14177`，持續連線小智 AI 雲端 MCP 接入點
+- **`cloudflared`**：已重啟刷新隔夜失效的 Quick Tunnel，最新公開網址實測 `HTTP 200 OK`：
+  - **食譜影片資料庫**：`https://butterfly-sig-productive-tions.trycloudflare.com/library`
+  - **手機語音同步播放器**：`https://butterfly-sig-productive-tions.trycloudflare.com/player`
+  - **網頁控制台**：`https://butterfly-sig-productive-tions.trycloudflare.com/`
+  - **手機分享捷徑 POST 端點**：`https://butterfly-sig-productive-tions.trycloudflare.com/api/share`
+
+
+---
+
+# 執行報告 (Report) - 重新啟動 YesChef 後台全套服務 (2026-12-18 09:35)
+
+## 1. 重啟與驗證結果
+- 已清空所有舊程序（`ALL_STOPPED`）並重新啟動：
+  1. **`share_bridge_server.py`**：PID `28530`，監聽 `http://0.0.0.0:8000`
+  2. **`cloudflared`**：已配發最新公開網址（實測 `/library` 回傳 `HTTP 200 OK`）：
+     - **食譜影片資料庫**：`https://releases-reviewing-fabulous-creativity.trycloudflare.com/library`
+     - **手機語音同步播放器**：`https://releases-reviewing-fabulous-creativity.trycloudflare.com/player`
+     - **網頁控制台**：`https://releases-reviewing-fabulous-creativity.trycloudflare.com/`
+     - **手機分享捷徑 POST 端點**：`https://releases-reviewing-fabulous-creativity.trycloudflare.com/api/share`
+  3. **`mcp_pipe.py`**：已啟動於背景（目前小智 AI 雲端接入點暫時回傳 `HTTP 502`，管線正以指數退避自動重連中）。
+
+
+---
+
+# 執行報告 (Report) - 支援 Chrome PWA 安裝開啟 `/library` (2026-12-18 09:58)
+
+## 1. PWA 實作與驗證結果
+- **`share_bridge_server.py`**：
+  - 新增 `GET /manifest.webmanifest`（`start_url: "/library"`, `display: "standalone"`, `theme_color: "#2563eb"`）。
+  - 新增 `GET /sw.js`（Service Worker 含 `install` / `activate` / `fetch` 處理，加上 `Service-Worker-Allowed: /`）。
+  - 內建純 Python PNG 產生器提供 `GET /icons/icon-192.png` 與 `GET /icons/icon-512.png`。
+  - 在 `/library`、`/player`、`/` 頁面嵌入 PWA 標籤、自動註冊 `/sw.js`，並於 `☰` 漢堡選單內建 `📲 安裝成 App (PWA)` 觸發鈕（支援 `beforeinstallprompt`）。
+- **測試與上線**：`.venv/bin/python -m unittest test_server.py -v` **12 項測試全數通過 (`OK`)**，已重啟 `share_bridge_server.py` 套用上線。
+
+
+---
+
+# 執行報告 (Report) - 繪製 YesChef 軟硬體系統架構圖 (2026-12-18)
+
+## 1. 產出項目
+- **互動式軟硬體系統架構圖 (`yeschef_hw_sw_architecture.html`)**：完整描繪四層架構（硬體終端層：`智慧型手機 Chrome PWA` + `M5Stack CoreS3 ESP32-S3 周邊`；網路通道層：`Cloudflare Tunnel` + `2.4G Wi-Fi`；本地軟體核心層：`share_bridge_server.py`、`video_library.db (videos + cooking_notes)`、`active_recipe.json (playback_status)`、`youtube_server.py (11 Tools)`、`mcp_pipe.py`；雲端服務層：`YouTube 雲端` + `小智 AI 雲端`），並支援按鈕切換高亮檢視各層與「暫停時間寫入筆記流」。
+
+
+---
+
+# 執行報告 (Report) - 更新 TECHNICAL_DOCS.md v1.4 並提交 Chrome PWA 至本地 Git (2026-12-18)
+
+## 1. 更新與 Git 提交內容
+- 更新 `TECHNICAL_DOCS.md` 至 **v1.4**（對齊 Cloudflare Tunnel、Chrome PWA `/library`、11 個 MCP Tools 與 `playback_status` 暫停秒數同步）。
+- 納入提交檔案：`share_bridge_server.py`、`test_server.py`、`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`。

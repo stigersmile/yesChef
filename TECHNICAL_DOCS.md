@@ -1,7 +1,7 @@
 # YesChef 系統技術文件 (Technical Documentation)
 
-> **版本**：v1.3（含 SQLite 食譜影片資料庫 `/library`、手機 WebSocket 同步播放器 `/player` 與語音時間軸跳轉控制）  
-> **最後更新**：2026-12-16  
+> **版本**：v1.4（含 Chrome PWA `/library` 安裝、漢堡側邊抽屜選單、料理時間筆記 `cooking_notes` 與影片暫停時間自動綁定）  
+> **最後更新**：2026-12-18  
 > **適用對象**：後端開發者、IoT 韌體工程師、MCP / AI Agent 開發與維運人員
 
 ---
@@ -48,7 +48,7 @@ flowchart LR
     end
 
     subgraph Tunnel["🌐 外網通道"]
-        Ngrok["ngrok HTTPS/WSS\n(Port 8000)"]
+        CF["Cloudflare Tunnel (cloudflared)\nHTTPS / WSS (無請求上限)"]
     end
 
     subgraph LocalHost["💻 本地主機 (macOS / Linux)"]
@@ -64,10 +64,10 @@ flowchart LR
         M5["📟 M5Stack CoreS3\n(ESP32-S3 觸控/語音)"]
     end
 
-    Share -->|HTTPS POST| Ngrok
-    LibraryUI <-->|HTTPS REST| Ngrok
-    Player <-->|WSS /api/phone/ws| Ngrok
-    Ngrok <--> Bridge
+    Share -->|HTTPS POST| CF
+    LibraryUI <-->|HTTPS REST / PWA| CF
+    Player <-->|WSS /api/phone/ws| CF
+    CF <--> Bridge
     Bridge <-->|SQLite CRUD| LibDB
     MCP <-->|查詢/選片| LibDB
     Bridge <-->|Atomic Read/Write| State
@@ -123,10 +123,10 @@ sequenceDiagram
 
 | 檔案路徑 | 語言 / 框架 | 核心職責 |
 | :--- | :--- | :--- |
-| `youtube_server.py` | Python / FastMCP | MCP 核心伺服器，註冊 **9 個 MCP Tools** 與 2 個 Prompts，負責 YouTube 搜尋、逐字稿擷取、食譜資料庫選片、步驟檢索與手機影片跳段控制。 |
-| `share_bridge_server.py` | Python / Starlette + Uvicorn | HTTP REST API、M5Stack 與手機 WebSocket 推播伺服器，內建 `/` 測試控制台、`/library` 影片資料庫管理頁與 `/player` 手機同步播放器。 |
-| `video_library.py` | Python / SQLite3 | 持久化 YouTube 食譜影片資料庫（`video_library.db`），提供 9 種預設料理分類、免下載全文之字幕可用性探測 (`manual`/`auto`/`none`) 與關鍵字查詢。 |
-| `recipe_state.py` | Python / Stdlib | 跨程序共享狀態機 (`IDLE` / `PENDING_CONFIRM` / `ACTIVE`)、原子檔案寫入、播放器控制序號管理與滑動視窗片段搜尋。 |
+| `youtube_server.py` | Python / FastMCP | MCP 核心伺服器，註冊 **11 個 MCP Tools** 與 2 個 Prompts，負責 YouTube 搜尋、逐字稿擷取、食譜資料庫選片、步驟檢索、做菜筆記與手機影片跳段控制。 |
+| `share_bridge_server.py` | Python / Starlette + Uvicorn | HTTP REST API、Chrome PWA (`/manifest.webmanifest`, `/sw.js`, PNG Icons)、統一 `☰` 漢堡抽屜導覽與 WebSocket 推播伺服器。 |
+| `video_library.py` | Python / SQLite3 | 持久化食譜影片庫（`video_library.db`：`videos` + `cooking_notes`），提供 9 種分類、字幕探測 (`manual`/`auto`/`none`) 與時間軸做菜筆記。 |
+| `recipe_state.py` | Python / Stdlib | 跨程序共享狀態機 (`IDLE` / `PENDING_CONFIRM` / `ACTIVE`)、原子檔案寫入、播放器控制序號與 `playback_status` 暫停秒數同步。 |
 | `mcp_pipe.py` | Python / asyncio + websockets | 將本地 `stdio` MCP Server 雙向橋接至小智 AI 雲端 `wss://` 接入點，具備斷線指數退避重連。 |
 | `m5stack_cores3/cores3_yeschef.ino` | C++ / Arduino (M5Unified) | M5Stack CoreS3 實體觸控螢幕與喇叭提示音韌體，支援輪詢 `/api/m5/poll` 與觸控回傳 `/api/m5/confirm`。 |
 | `test_server.py` | Python / unittest + TestClient | 離線單元與端到端整合測試套件（驗證分享、確認、影片庫 CRUD、MCP 工具註冊、時間解析與 WebSocket 跳轉）。 |

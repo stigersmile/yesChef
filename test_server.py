@@ -453,6 +453,33 @@ class TestYouTubeMCPServer(unittest.TestCase):
         self.assertEqual(auto_ts_note["note"]["video_timestamp"], "02:25")
         self.assertEqual(auto_ts_note["note"]["video_timestamp_sec"], 145.0)
 
+    def test_pwa_manifest_service_worker_and_icons(self):
+        client = TestClient(share_bridge_server.app)
+
+        lib_resp = client.get("/library")
+        self.assertEqual(lib_resp.status_code, 200)
+        self.assertIn('/manifest.webmanifest', lib_resp.text)
+        self.assertIn("navigator.serviceWorker.register('/sw.js'", lib_resp.text)
+
+        mf_resp = client.get("/manifest.webmanifest")
+        self.assertEqual(mf_resp.status_code, 200)
+        mf = mf_resp.json()
+        self.assertEqual(mf["start_url"], "/library")
+        self.assertEqual(mf["display"], "standalone")
+        self.assertEqual(len(mf["icons"]), 2)
+
+        sw_resp = client.get("/sw.js")
+        self.assertEqual(sw_resp.status_code, 200)
+        self.assertIn("addEventListener('fetch'", sw_resp.text)
+
+        icon192 = client.get("/icons/icon-192.png")
+        self.assertEqual(icon192.status_code, 200)
+        self.assertTrue(icon192.content.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        icon512 = client.get("/icons/icon-512.png")
+        self.assertEqual(icon512.status_code, 200)
+        self.assertTrue(icon512.content.startswith(b"\x89PNG\r\n\x1a\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
