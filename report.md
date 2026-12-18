@@ -775,3 +775,21 @@ YesChef 是一個結合 **手機端分享 (iOS/Android)**、**IoT 嵌入式硬�
 
 ## 1. Git 提交內容
 - 納入提交檔案：`.gitignore`、`TECHNICAL_DOCS.md`（對齊最新 Cloudflare Tunnel、Chrome PWA、11 MCP Tools 與暫停時間筆記機制）、`todolist.md`、`report.md`。
+
+
+---
+
+# 執行報告 (Report) - 檢查 GitHub 上傳前置條件 (2026-12-18 15:49)
+
+## 1. 檢查結果
+- 本地 Git `main` 分支已包含最新 10 筆（含 `61e2069`）完整提交，且工作區乾淨。
+- 本機已設定 `credential.helper=osxkeychain` 與 `store`，但目前尚未設定遠端 `origin` 網址，且未安裝 GitHub CLI (`gh`)，需先由使用者提供目標 GitHub Repository 網址後即可立即推送。
+
+
+---
+
+# 執行報告 (Report) - 綁定遠端並推送專案至 GitHub (2026-12-18 15:51)
+
+## 1. 推送結果
+- 已綁定遠端儲存庫：`origin` $\rightarrow$ `https://github.com/stigersmile/yesChef.git`。
+- 將 `main` 分支完整推送至 GitHub（`.env`、`.venv/`、`active_recipe.json`、`video_library.db` 皆維持由 `.gitignore` 排除，未上傳至遠端）。

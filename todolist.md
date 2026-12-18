@@ -411,3 +411,10 @@
 - [x] 接收任務並記錄至 `todolist.md`
 - [x] 檢查 `git status` 確認變更檔案（`.gitignore`、`TECHNICAL_DOCS.md`、`todolist.md`、`report.md`）
 - [x] 執行 `git add` 與 `git commit` 寫入本地 Git 並將結果記錄至 `report.md`
+
+
+# Todo List - 上傳 YesChef 專案至 GitHub (2026-12-18 15:49)
+
+- [x] 接收任務並記錄至 `todolist.md`
+- [x] 檢查遠端設定（尚無 `origin` 遠端）與 `gh` CLI（未安裝）；本機已有 `osxkeychain` 憑證機制
+- [x] 綁定遠端 `https://github.com/stigersmile/yesChef.git` 並執行 `git push -u origin main`，結果寫入 `report.md`
