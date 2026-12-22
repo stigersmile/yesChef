@@ -82,3 +82,21 @@
 # 執行單元測試
 .venv/bin/python -m unittest test_server.py -v
 ```
+
+---
+
+## 3D 列印機構與視覺素材 (`3DPrinting/`)
+
+本資料夾收錄 **YesChef × Stack-chan (M5Stack CoreS3)** 的實體外觀機構設計檔（`.step`）、預覽圖與小智後台動態表情素材：
+
+| 項目 | 檔案 | 說明 |
+| :--- | :--- | :--- |
+| **小智動態表情** | `3DPrinting/Chef.gif` | 用於小智 AI 後台的廚師動態表情素材，可依對話情境變換表情。 |
+| **手機 & Stack-chan 支架** | `3DPrinting/phoneStand.png`<br>`3DPrinting/stackchan_phone_stand.step` | 廚房專用雙機位支架，可同時穩固放置手機與 Stack-chan (M5Stack CoreS3) 裝置。 |
+| **廚師帽按鈕外殼** | `3DPrinting/stackhan_chef_hat.png`<br>`3DPrinting/stackchan_chef_hat_body.step`<br>`3DPrinting/stackchan_chef_hat_clip.step` | 戴在 Stack-chan 頭頂、用來放置實體按鈕的廚師帽 3D 列印件（含帽體與卡扣固定件）。 |
+
+### 素材預覽
+
+| 小智廚師表情 (`Chef.gif`) | 手機與 Stack-chan 支架 (`phoneStand`) | 按鈕廚師帽 (`stackhan_chef_hat`) |
+| :---: | :---: | :---: |
+| ![Chef](./3DPrinting/Chef.gif) | ![phoneStand](./3DPrinting/phoneStand.png) | ![stackhan_chef_hat](./3DPrinting/stackhan_chef_hat.png) |
