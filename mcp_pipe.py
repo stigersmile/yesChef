@@ -9,7 +9,7 @@ WebSocket `MCP_ENDPOINT` (`wss://api.xiaozhi.me/mcp/?token=...` 或 `wss://api.t
 1. 在 `.env` 檔案中加入你的小智 MCP 接入點網址：
    MCP_ENDPOINT=wss://api.tenclass.net/mcp/?token=你的Token
 2. 直接執行：
-   /Users/stigersmile/Desktop/Antigravity/yesChef/.venv/bin/python /Users/stigersmile/Desktop/Antigravity/yesChef/mcp_pipe.py
+   /path/to/yesChef/.venv/bin/python /path/to/yesChef/mcp_pipe.py
 """
 
 import asyncio
