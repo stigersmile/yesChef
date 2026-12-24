@@ -1,9 +1,9 @@
 {
   "mcpServers": {
     "yeschef-youtube": {
-      "command": "/Users/stigersmile/Desktop/Antigravity/yesChef/.venv/bin/python",
+      "command": "/path/to/yesChef/.venv/bin/python",
       "args": [
-        "/Users/stigersmile/Desktop/Antigravity/yesChef/youtube_server.py"
+        "/path/to/yesChef/youtube_server.py"
       ],
       "env": {
         "YOUTUBE_API_KEY": "your_actual_api_key_here"
